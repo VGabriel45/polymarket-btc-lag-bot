@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "scripts": {
     "watch": "tsx src/cli/watch.ts",
@@ -13,7 +13,9 @@
     "once": "tsx src/cli/once.ts --dry-run",
     "test": "tsx --test tests/*.test.ts",
     "backtest": "tsx scripts/research/backtest.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "replay": "tsx scripts/decide/replay.ts",
+    "score": "tsx scripts/decide/score.ts"
   },
   "dependencies": {
     "@ethersproject/wallet": "^5.8.0",
