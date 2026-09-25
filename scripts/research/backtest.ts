@@ -12,6 +12,7 @@ import { choice, type Questions } from "@typesafe-ai/sdk";
 import { buildJevState } from "../../src/edge/state.js";
 import { takerFeePerShare } from "../../src/edge/settle.js";
 import { fitLogistic, logit, predictLogistic } from "../../src/edge/calibrator.js";
+import { CALIBRATION_PATH, featFairMid, featFairMidJev, type CalibrationFile } from "../../src/edge/calibration.js";
 import { JEV_QUESTIONS, parseJevAnswers, type JevFeatures } from "../../src/adapters/jev/questions.js";
 import { bookAt, chainlinkProxy, loadWindows, stateInputsAt, type Book, type HistWindow } from "./reconstruct.js";
 import { baselineFacts } from "./baseline-facts.js";
@@ -28,7 +29,9 @@ const SLIP = Number(opt("--slip", "0.005"));
 const USE_JEV = !flag("--no-jev");
 const BASELINE_EVERY = Number(opt("--baseline-every", "3"));
 const TRAIN_JEV_EVERY = Number(opt("--train-jev-every", "2"));
+/** Gamma feeSchedule {exponent 1, rate 0.07, takerOnly} on every sampled window of this period (live reads it per market). */
 const FEE = 0.07;
+const WRITE_CAL = flag("--write-calibration");
 
 type Pt = {
   start: number; t: number; tau: number; test: boolean; y: number; mid: number; book: Book;
@@ -115,13 +118,9 @@ await attachJev(testPts, "v2-test");
 console.log(`jev attached: train ${trainPts.filter((p) => p.jev).length}, test ${testPts.filter((p) => p.jev).length}; spent $${spentUsd().toFixed(4)}`);
 
 // ---------- 3. calibrators (fit on train only) ----------
-const regimeKeys = ["calm_trend", "calm_chop", "volatile_trend", "volatile_chop"];
-const featFM = (p: Pt) => [1, logit(p.fair), logit(p.mid)];
-const featFMJ = (p: Pt) => [
-  1, logit(p.fair), logit(p.mid), logit(p.jev!.upWins),
-  (p.jev!.leadCanFlip - 0.5) * (logit(p.fair)), (p.jev!.momentumAgrees - 0.5) * logit(p.fair),
-  p.jev!.dataSuspect, ...regimeKeys.map((k) => (p.jev!.regime[k] ?? 0) * logit(p.fair)),
-];
+// Same feature builders as the live calibrator (src/edge/calibration.ts).
+const featFM = (p: Pt) => featFairMid(p.fair, p.mid);
+const featFMJ = (p: Pt) => featFairMidJev(p.fair, p.mid, p.jev!);
 const featJ = (p: Pt) => [1, logit(p.jev!.upWins)];
 const wFM = fitLogistic(trainPts.map(featFM), trainPts.map((p) => p.y));
 const trJ = trainPts.filter((p) => p.jev);
@@ -367,6 +366,30 @@ if (base.points.length) {
   const p = base.points;
   L.push("", `Owner-prompt Jev calibration on the same windows (${p.length} flat decision points): Brier Jev side-prob ${f4(brier(p.map((x) => x.jevP), p.map((x) => x.y)))}, owner fairPUp ${f4(brier(p.map((x) => x.fairOwner), p.map((x) => x.y)))}, market mid ${f4(brier(p.map((x) => x.mid), p.map((x) => x.y)))}; share of Jev probs ≥0.95 or ≤0.05: ${f3(p.filter((x) => x.jevP >= 0.95 || x.jevP <= 0.05).length / p.length)}.`);
   if (bt.length) L.push(`Mean Jev P(side) on owner entries ${f3(bt.reduce((s, t) => s + t.jevP, 0) / bt.length)} vs owner fair ${f3(bt.reduce((s, t) => s + t.fair, 0) / bt.length)} vs realized hold win rate ${f3(bHold.winRate)}.`);
+}
+
+// ---------- 7. freeze the live calibration from TRAIN only ----------
+{
+  const cands = ["calibrated fair+mid", "calibrated fair+mid+Jev"].filter((n) => tuned[n]);
+  const pick = cands.map((n) => ({ n, t: tuned[n]!.t })).sort((a, b) => b.t.score - a.t.score)[0];
+  const trade = pick != null && pick.t.score > 0;
+  const cal: CalibrationFile = {
+    fittedAt: new Date().toISOString(),
+    trainWindows: `${iso(train[0]!.start)}..${iso(train[train.length - 1]!.start)} (${train.length})`,
+    volScale: bestK,
+    wFairMid: wFM,
+    wFairMidJev: pick?.n === "calibrated fair+mid+Jev" ? wFMJ : null,
+    minEdge: trade ? pick!.t.margin : 1,
+    minSecondsToEnter: trade ? pick!.t.tau[0] : 30,
+    maxSecondsToEnter: trade ? pick!.t.tau[1] : 240,
+    dataSuspectVeto: 0.7,
+    note: trade
+      ? `policy ${pick!.n} picked on train PnL (${pick!.t.score.toFixed(2)} USD); see data/research/report.md for held-out results`
+      : "no configuration was profitable on train after fees: minEdge=1 disables entries",
+  };
+  results.frozenCalibration = cal;
+  L.push("", "## Frozen live calibration (train only)", "", "```json", JSON.stringify(cal, null, 1), "```");
+  if (WRITE_CAL) writeFileSync(CALIBRATION_PATH.replace("/dist/", "/src/"), JSON.stringify(cal, null, 2) + "\n");
 }
 
 L.push("", `Jev spend so far (all research runs): $${spentUsd().toFixed(4)} at $0.042 per 1M tokens.`);

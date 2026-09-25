@@ -11,7 +11,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 
 const OUT_DIR = "data/history";
-const OUT = `${OUT_DIR}/windows.jsonl`;
+const OUT = process.env.HIST_OUT ?? `${OUT_DIR}/windows.jsonl`;
 /** Seconds of 1s spot kept before window start (vol + TWAP at open). */
 export const PRE_SEC = 600;
 
@@ -21,10 +21,13 @@ export type HistWindow = {
   open: number | null;
   close: number | null;
   completed: boolean;
-  /** Winner from crypto-price (close >= open). */
+  /** Chainlink SPOT at start/end (crypto-price endpoint; NOT the settlement TWAP). Winner = close >= open. */
   winner: "UP" | "DOWN" | null;
-  /** Winner from Gamma outcomePrices (resolved market). */
+  /** Winner from Gamma outcomePrices (resolved market) — the payout truth. */
   gammaWinner: "UP" | "DOWN" | null;
+  /** Official Gamma eventMetadata: TWAP-60 at window start (beat) and at end. */
+  ptb: number | null;
+  final: number | null;
   config: string | null;
   upToken: string | null;
   /** [unixSec, price] UP token trail from CLOB prices-history. */
@@ -40,7 +43,7 @@ function arg(name: string, fallback?: string): string {
   throw new Error(`missing ${name}`);
 }
 
-async function getJson(url: string, tries = 4): Promise<unknown> {
+async function getJson(url: string, tries = 6): Promise<unknown> {
   let last: unknown;
   for (let i = 0; i < tries; i++) {
     try {
@@ -50,7 +53,7 @@ async function getJson(url: string, tries = 4): Promise<unknown> {
       return await res.json();
     } catch (e) {
       last = e;
-      await new Promise((r) => setTimeout(r, 1000 * (i + 1)));
+      await new Promise((r) => setTimeout(r, 3000 * (i + 1)));
     }
   }
   throw last instanceof Error ? last : new Error(String(last));
@@ -73,6 +76,9 @@ async function fetchWindow(start: number): Promise<HistWindow> {
   let upToken: string | null = null;
   let config: string | null = null;
   const m = Array.isArray(ev) && ev[0]?.markets?.[0];
+  const meta = (Array.isArray(ev) && ev[0]?.eventMetadata) || {};
+  const ptb = Number.isFinite(Number(meta.priceToBeat)) && meta.priceToBeat != null ? Number(meta.priceToBeat) : null;
+  const final = Number.isFinite(Number(meta.finalPrice)) && meta.finalPrice != null ? Number(meta.finalPrice) : null;
   if (m) {
     config = m.cryptoMarketConfigId ?? null;
     try {
@@ -110,7 +116,7 @@ async function fetchWindow(start: number): Promise<HistWindow> {
     if (Number.isFinite(spot1s[i]!)) prev = spot1s[i]!;
     else spot1s[i] = prev;
   }
-  return { start, slug, open, close, completed, winner, gammaWinner, config, upToken, upPrices, spot1s };
+  return { start, slug, open, close, completed, winner, gammaWinner, ptb, final, config, upToken, upPrices, spot1s };
 }
 
 async function main(): Promise<void> {

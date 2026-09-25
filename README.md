@@ -1,144 +1,62 @@
 # polymarket-btc5m-jev-trading
 
-A terminal agent for Polymarket’s **BTC Up or Down 5-minute** markets.
+A terminal bot for Polymarket's **BTC Up or Down 5-minute** markets. Dry-run by default.
 
-It watches the live 5m window, asks [TypeSafe Jev](https://typesafe.ai) whether BTC finishes UP or DOWN vs the window open, and either **abstains** or **buys once** and holds to resolution. Default mode is **dry-run** (no real orders). Live trading is optional.
+## How these markets settle (read this first)
 
----
-
-## Requirements
-
-- Node.js 20+
-- A TypeSafe API key (`TYPESAFE_API_KEY`)
-
-For live trading only: a Polygon wallet that already works on [Polymarket](https://polymarket.com) (connected, funded with USDC.e, able to trade in the browser). This project does **not** set allowances or deposits for you.
-
----
-
-## Install
-
-```bash
-git clone https://github.com/VGabriel45/polymarket-btc5m-jev-trading.git
-cd polymarket-btc5m-jev-trading
-cp .env.example .env
-npm install
-```
-
-Edit `.env` and set:
-
-```bash
-TYPESAFE_API_KEY=your_key_here
-```
-
----
-
-## Dry-run (recommended first)
-
-```bash
-npm run watch
-```
-
-Ink TUI opens. You should see **DRY-RUN**. Press `q` to quit.
-
-One-shot tick (JSON to stdout):
-
-```bash
-npm run once
-```
-
-Offline without a TypeSafe key:
-
-```bash
-POLYMARKET_SOURCE=fixture npm run watch -- --stub-judge
-```
-
----
-
-## Live trading
-
-1. On [polymarket.com](https://polymarket.com), connect the wallet you will use and confirm you can trade normally.
-2. Add to `.env`:
-
-```bash
-LIVE_TRADING=1
-WALLET_PVK=0x...              # private key of that wallet
-POLYMARKET_FUNDER=0x...       # deposit / proxy address if Polymarket uses one
-SIGNATURE_TYPE=3              # POLY_1271 deposit wallet (usual)
-POLYMARKET_SOURCE=live
-BET_USD=1
-```
-
-3. Run:
-
-```bash
-npm run watch
-```
-
-Confirm the TUI shows **LIVE TRADING**. Live mode posts **FOK** (fill-or-kill) market orders. Unfilled orders are cancelled, not left resting.
-
-Do not combine live mode with `--stub-judge` or `POLYMARKET_SOURCE=fixture`.
-
----
+Since Aug 2026 the 5m markets use config `btc-5m-twap-60`: **UP wins iff the Chainlink BTC/USD 60-second TWAP at
+window end >= the 60s TWAP at window start**. Gamma publishes both values as `event.eventMetadata.priceToBeat` /
+`finalPrice` after the window, and `outcomePrices` is the ground truth. The `polymarket.com/api/crypto/crypto-price`
+`openPrice` is a *spot snapshot*, not the strike (median ~$11 off; wrong winner in a few % of windows). This bot uses
+Gamma `priceToBeat`, else the previous window's `finalPrice`, else the RTDS TWAP print whose payload timestamp equals
+the start second, and otherwise does not trade.
 
 ## How it decides
 
-Every ~2s (`TICK_MS`):
+1. **Fair value in code** (`src/edge/settle.ts`): with tau seconds left and Chainlink spot S,
+   - tau > 60: `P(UP) = Phi((S - K) / (sigma * sqrt(tau - 40)))`
+   - tau <= 60: part of the final average is already locked; mean = (observed + tau*S)/60,
+     sd = sigma * tau^1.5 / (60 * sqrt(3)).
+   sigma is the realised per-second vol of the last 10 min (10s diffs) times a `volScale` fitted on history (fat tails).
+2. **Jev judges, it does not compute** (`src/edge/state.ts`, `src/adapters/jev/questions.ts`): Jev gets a compact,
+   bucketed state (time bucket, locked fraction, fair p, lead in sigmas, vol regime, momentum buckets, book, feed
+   freshness) and answers narrow questions: `up_wins` (Noul), `regime` (Choice), `momentum_agrees`, `lead_can_flip`,
+   `data_suspect` (Noul). 4s timeout, no retries; on failure the bot falls back to the fair+mid calibrator.
+3. **Calibrator** (`src/edge/calibration.ts`, weights in `src/edge/calibration.json`): logistic regression on
+   logit(fair), logit(mid) and (optionally) Jev's answers, fitted on train windows only.
+4. **Gate** (`src/policy.ts`): buy the side with `p_final - ask - fee > MIN_EDGE`, fee = `shares * rate * p * (1-p)`
+   with `rate` from the market's Gamma `feeSchedule` (no fee schedule, no trade). At most one entry per window,
+   **held to resolution** (no scalping: a round trip pays two fees plus the spread).
+5. **Safety** (`src/session.ts`, `src/risk.ts`): the window is marked "attempted" on disk *before* an order is sent
+   (no double-buys across errors or restarts); positions stay open until Gamma resolves them; kill switches on daily
+   loss, consecutive losses, open exposure and order errors; stale Chainlink (>5s by payload timestamp) or book blocks
+   entries; live mode refuses fixtures or injected judges/executors and reconciles exchange balances after an order error.
 
-1. Build a compact **FactsForJev** briefing (settlement, path, book, helper math)  
-2. Ask Jev for **side** (UP/DOWN) + **stance** (ENTER/HOLD/EXIT/ABSTAIN)  
-3. Apply thin risk gates only:
-
-| Situation | Action |
-|-----------|--------|
-| Jev stance=ABSTAIN, or conf ≤ 0.90 on ENTER | Wait |
-| Ask too high, P(win) &lt; ask+edge, cooldown, or &lt; 45s left | Wait (risk) |
-| Flat + stance=ENTER + gates ok | Buy |
-| Open + stance=HOLD | Hold |
-| Open + stance=EXIT | Sell |
-| Open + stance=ENTER other side | Switch |
-| Window ends | Settle / force close |
-
-Helpers (`fairP`, mispricing, zScore) are signals for Jev, not hard overrides.
-
-Winners are decided by Polymarket’s rules (Chainlink BTC TWAP vs price to beat), not by share odds.
-
----
-
-## Useful env vars
-
-| Var | Default | What it does |
-|-----|---------|--------------|
-| `TYPESAFE_API_KEY` | — | Jev API key |
-| `POLYMARKET_SOURCE` | `auto` | `live`, `fixture`, or `auto` |
-| `TICK_MS` | `2000` | Milliseconds between ticks |
-| `ACT_THRESHOLD` | `0.90` | Min confidence to enter (must be **strictly greater**) |
-| `MAX_ASK` | `0.60` | Max share price to buy |
-| `MIN_EDGE` | `0.10` | Need P(win) ≥ ask + this |
-| `BET_USD` | `1` | Max USD per entry |
-| `MAX_ENTERS_PER_WINDOW` | `0` | Max ENTER/SWITCH fills per window (`0` = unlimited) |
-| `REENTER_COOLDOWN_SEC` | `5` | Min seconds between fills in a window |
-| `MIN_SECONDS_TO_ENTER` | `45` | No new enter in the last N seconds |
-| `TAKE_PROFIT_PCT` | `0.15` | Bank when mark is this % above entry; also banks cheap→0.85, mark≥0.90, odds catch fairP |
-| `LIVE_TRADING` | off | Set `1` for real CLOB orders |
-| `WALLET_PVK` | — | Signer key (live only) |
-| `POLYMARKET_FUNDER` | — | Funder / deposit wallet (live) |
-| `SIGNATURE_TYPE` | `3` | `3` = POLY_1271 |
-
-Full list is in `.env.example`.
-
----
-
-## Scripts
+## Run
 
 ```bash
-npm run watch         # TUI loop
-npm run once          # single tick
-npm run typecheck
-npm run smoke:policy  # offline policy checks
+cp .env.example .env && npm install
+npm run watch:dry            # TUI, paper trading
+npm run headless:dry         # one JSON line per tick
+npm run once                 # one paper tick
+npm test && npm run typecheck
 ```
 
----
+Live trading needs `LIVE_TRADING=1`, `WALLET_PVK`, and no `--dry-run`. **Not recommended**: see the research
+results in `docs/RESEARCH.md`.
+
+## Research / reproduce
+
+```bash
+# public data (Gamma metadata + outcome, Chainlink proxy, taker prints) for a date range
+npx tsx scripts/research/fetch-history.ts --from 2026-09-16T00:00Z --to 2026-09-25T13:30Z --concurrency 3
+npx tsx scripts/research/fetch-trades.ts --from 2026-09-16T00:00Z --to 2026-09-25T13:30Z --concurrency 3
+# held-out backtest with real (cached, budget-capped) Jev calls; --write-calibration freezes src/edge/calibration.json
+npm run backtest -- --split 2026-09-21T00:00:00Z
+```
+
+Reports land in `data/research/report.md` (git-ignored).
 
 ## Disclaimer
 
-Experimental software. Not financial advice. You can lose money. Not affiliated with Polymarket or TypeSafe beyond using their APIs/SDKs.
+Experimental software. Not financial advice. You can lose money. Not affiliated with Polymarket or TypeSafe.
