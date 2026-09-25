@@ -6,3 +6,8 @@ dist/
 data/pnl.jsonl
 data/trades.jsonl
 data/decisions.jsonl
+
+# research outputs (local only)
+data/history/
+data/research/
+data/dryrun/
