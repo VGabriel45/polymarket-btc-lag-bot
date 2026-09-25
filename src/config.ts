@@ -29,6 +29,8 @@ export type EnvBag = {
   MIN_EDGE?: string;
   MIN_SECONDS_TO_ENTER?: string;
   MAX_ENTERS_PER_WINDOW?: string;
+  TAKE_PROFIT_PCT?: string;
+  REENTER_COOLDOWN_SEC?: string;
   FIXTURE_PATH?: string;
   STALE_AFTER_MS?: string;
   LIVE_TRADING?: string;
@@ -82,15 +84,23 @@ export function loadConfig(
     e.FIXTURE_PATH ?? "fixtures/btc-updown-active.json",
   );
   const threshold = num(e.ACT_THRESHOLD, 0.9);
-  const betUsd = num(e.BET_USD, 5);
-  const maxAsk = num(e.MAX_ASK, 0.7);
+  const betUsd = num(e.BET_USD, 1);
+  const maxAsk = num(e.MAX_ASK, 0.6);
   const minEdge = num(e.MIN_EDGE, 0.1);
-  const minSecondsToEnter = Math.max(0, Math.floor(num(e.MIN_SECONDS_TO_ENTER, 90)));
-  const maxEntersPerWindow = Math.max(
-    1,
-    Math.floor(num(e.MAX_ENTERS_PER_WINDOW, 1)),
+  const minSecondsToEnter = Math.max(
+    0,
+    Math.floor(num(e.MIN_SECONDS_TO_ENTER, 45)),
   );
-  const tickMs = num(e.TICK_MS, 5_000);
+  const maxEntersPerWindow = Math.max(
+    0,
+    Math.floor(num(e.MAX_ENTERS_PER_WINDOW, 0)),
+  );
+  const takeProfitPct = num(e.TAKE_PROFIT_PCT, 0.15);
+  const reenterCooldownSec = Math.max(
+    0,
+    Math.floor(num(e.REENTER_COOLDOWN_SEC, 5)),
+  );
+  const tickMs = num(e.TICK_MS, 2_000);
   const staleAfterMs = num(e.STALE_AFTER_MS, 120_000);
   const liveTrading = e.LIVE_TRADING === "1" || e.LIVE_TRADING === "true";
   const sourceName = (e.POLYMARKET_SOURCE ?? "auto").toLowerCase();
@@ -175,6 +185,9 @@ export function loadConfig(
       opts.overrides?.minSecondsToEnter ?? minSecondsToEnter,
     maxEntersPerWindow:
       opts.overrides?.maxEntersPerWindow ?? maxEntersPerWindow,
+    takeProfitPct: opts.overrides?.takeProfitPct ?? takeProfitPct,
+    reenterCooldownSec:
+      opts.overrides?.reenterCooldownSec ?? reenterCooldownSec,
     tickMs: opts.overrides?.tickMs ?? tickMs,
     staleAfterMs: opts.overrides?.staleAfterMs ?? staleAfterMs,
     windowLengthSec: opts.overrides?.windowLengthSec ?? 300,

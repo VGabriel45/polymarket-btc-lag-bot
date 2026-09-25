@@ -24,6 +24,7 @@ export function stubJudge(fixed: StubJudgeFixed): Judge {
       UP: fixed.side === "UP" ? fixed.confidence : 1 - fixed.confidence,
       DOWN: fixed.side === "DOWN" ? fixed.confidence : 1 - fixed.confidence,
     },
+    stance: fixed.confidence > 0.9 ? "ENTER" : "ABSTAIN",
   };
   return {
     async ask(_facts: FactsForJev): Promise<JudgeOpinion> {

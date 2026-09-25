@@ -41,9 +41,20 @@ function actionTitle(action: TradeAction): {
     case "ENTER":
       return { color: GB, hero: `BUY ${action.side}`, sub: "ENTER" };
     case "HOLD":
-      return { color: GB, hero: `HOLD ${action.side}`, sub: "RIDE TO END" };
+      return { color: GB, hero: `HOLD ${action.side}`, sub: "SCALP" };
     case "EXIT":
-      return { color: Y, hero: `SELL ${action.side}`, sub: action.reason };
+      return {
+        color: action.reason === "take_profit" || action.reason === "odds_bank" ? GB : Y,
+        hero:
+          action.reason === "odds_bank"
+            ? `BANK ${action.side}`
+            : action.reason === "take_profit"
+              ? `TP ${action.side}`
+              : action.reason === "adverse"
+                ? `CUT ${action.side}`
+                : `SELL ${action.side}`,
+        sub: action.reason,
+      };
     case "SWITCH":
       return { color: Y, hero: `FLIP ${action.to}`, sub: `${action.from}->${action.to}` };
     case "ABSTAIN":
@@ -239,8 +250,36 @@ export function MarketHeader({ snap }: { snap: TickSnapshot }): React.ReactEleme
           {snap.btc
             ? `  ·  vs open ${snap.btc.moveVsWindowOpenPct >= 0 ? "+" : ""}${snap.btc.moveVsWindowOpenPct.toFixed(3)}%`
             : ""}
+          {snap.factsPreview?.settlement.twap60 != null
+            ? `  ·  TWAP60 ${snap.factsPreview.settlement.twap60.toFixed(0)}`
+            : ""}
         </Text>
       </Box>
+      {snap.factsPreview?.helpers ? (
+        <Text color={Y} dimColor>
+          tape: {snap.factsPreview.tape.leadQuality}{" "}
+          {snap.factsPreview.tape.leadInSigma?.toFixed(2) ?? "?"}σ
+          {snap.factsPreview.tape.oneSigmaUsd != null
+            ? ` ±$${snap.factsPreview.tape.oneSigmaUsd}`
+            : ""}
+          {snap.factsPreview.tape.projectedSide
+            ? ` · proj ${snap.factsPreview.tape.projectedSide}`
+            : ""}
+          {snap.factsPreview.tape.printAgreesWithSpot === false
+            ? " ≠ print"
+            : ""}
+          {snap.factsPreview.tape.spotLeadBps != null
+            ? ` · spotLead ${snap.factsPreview.tape.spotLeadBps >= 0 ? "+" : ""}${snap.factsPreview.tape.spotLeadBps.toFixed(1)}bps`
+            : ""}
+          {snap.factsPreview.tape.straddledBeat ? " · straddle" : ""}
+          {" · "}fairP(UP)=
+          {snap.factsPreview.helpers.fairPUp?.toFixed(3) ?? "?"} ·{" "}
+          {snap.factsPreview.helpers.regime}
+          {snap.factsPreview.helpers.edgeUpVsAsk != null
+            ? ` · edgeUp=${(snap.factsPreview.helpers.edgeUpVsAsk * 100).toFixed(1)}pp`
+            : ""}
+        </Text>
+      ) : null}
       {m ? (
         <Text color={G} dimColor>
           {m.slug} · {m.active && !m.closed ? "ACTIVE" : m.closed ? "CLOSED" : "INACTIVE"} · src=
@@ -502,8 +541,8 @@ export function PositionPanel({
           </Text>
           <Text color={G}>
             Entry {p.entryPrice.toFixed(3)}
-            {snap.factsPreview?.session.position.kind === "open"
-              ? ` · Mark ${snap.factsPreview.session.position.mark.toFixed(3)}`
+            {snap.factsPreview?.position.kind === "open"
+              ? ` · Mark ${snap.factsPreview.position.mark.toFixed(3)}`
               : ""}
           </Text>
           <Text color={GB} bold>

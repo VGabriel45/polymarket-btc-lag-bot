@@ -65,7 +65,7 @@ WALLET_PVK=0x...              # private key of that wallet
 POLYMARKET_FUNDER=0x...       # deposit / proxy address if Polymarket uses one
 SIGNATURE_TYPE=3              # POLY_1271 deposit wallet (usual)
 POLYMARKET_SOURCE=live
-BET_USD=5
+BET_USD=1
 ```
 
 3. Run:
@@ -82,18 +82,23 @@ Do not combine live mode with `--stub-judge` or `POLYMARKET_SOURCE=fixture`.
 
 ## How it decides
 
-Every ~5s (`TICK_MS`):
+Every ~2s (`TICK_MS`):
 
-1. Load the current `btc-updown-5m-{unix}` market + BTC spot  
-2. Ask Jev for side + confidence (+ probabilities)  
-3. Apply policy:
+1. Build a compact **FactsForJev** briefing (settlement, path, book, helper math)  
+2. Ask Jev for **side** (UP/DOWN) + **stance** (ENTER/HOLD/EXIT/ABSTAIN)  
+3. Apply thin risk gates only:
 
 | Situation | Action |
 |-----------|--------|
-| Confidence ≤ 0.90 | Wait |
-| Ask too high, or no edge vs ask, or &lt; 90s left | Wait |
-| Confidence &gt; 0.90 and edge ok | Buy once (≤ `BET_USD`) |
-| Already in a position | Hold until the 5m window ends |
+| Jev stance=ABSTAIN, or conf ≤ 0.90 on ENTER | Wait |
+| Ask too high, P(win) &lt; ask+edge, cooldown, or &lt; 45s left | Wait (risk) |
+| Flat + stance=ENTER + gates ok | Buy |
+| Open + stance=HOLD | Hold |
+| Open + stance=EXIT | Sell |
+| Open + stance=ENTER other side | Switch |
+| Window ends | Settle / force close |
+
+Helpers (`fairP`, mispricing, zScore) are signals for Jev, not hard overrides.
 
 Winners are decided by Polymarket’s rules (Chainlink BTC TWAP vs price to beat), not by share odds.
 
@@ -105,11 +110,15 @@ Winners are decided by Polymarket’s rules (Chainlink BTC TWAP vs price to beat
 |-----|---------|--------------|
 | `TYPESAFE_API_KEY` | — | Jev API key |
 | `POLYMARKET_SOURCE` | `auto` | `live`, `fixture`, or `auto` |
-| `TICK_MS` | `5000` | Seconds between ticks (ms) |
+| `TICK_MS` | `2000` | Milliseconds between ticks |
 | `ACT_THRESHOLD` | `0.90` | Min confidence to enter (must be **strictly greater**) |
-| `MAX_ASK` | `0.70` | Max share price to buy |
+| `MAX_ASK` | `0.60` | Max share price to buy |
 | `MIN_EDGE` | `0.10` | Need P(win) ≥ ask + this |
-| `BET_USD` | `5` | Max USD per entry |
+| `BET_USD` | `1` | Max USD per entry |
+| `MAX_ENTERS_PER_WINDOW` | `0` | Max ENTER/SWITCH fills per window (`0` = unlimited) |
+| `REENTER_COOLDOWN_SEC` | `5` | Min seconds between fills in a window |
+| `MIN_SECONDS_TO_ENTER` | `45` | No new enter in the last N seconds |
+| `TAKE_PROFIT_PCT` | `0.15` | Bank when mark is this % above entry; also banks cheap→0.85, mark≥0.90, odds catch fairP |
 | `LIVE_TRADING` | off | Set `1` for real CLOB orders |
 | `WALLET_PVK` | — | Signer key (live only) |
 | `POLYMARKET_FUNDER` | — | Funder / deposit wallet (live) |

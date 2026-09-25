@@ -65,6 +65,28 @@ export type DomainMarket = {
   >;
 };
 
+export type SpotPath = {
+  interval: "1m";
+  bars: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  returnPct: number;
+  rangePct: number;
+  lastBarReturnPct: number;
+  /** 1m closes inside the window, oldest first. */
+  closes: number[];
+};
+
+/** Broader BTC context for crowd / vol models (Binance proxy). */
+export type SpotContext = {
+  return15mPct: number | null;
+  /** Realized ~5m return vol (fraction), from 1m log-return stdev × √5. */
+  sigma5m: number | null;
+  barsUsed: number;
+};
+
 export type SpotPulse = {
   symbol: "BTCUSDT";
   last: number;
@@ -72,7 +94,11 @@ export type SpotPulse = {
   high24h: number;
   low24h: number;
   volume24hQuote: number;
+  /** Filled by compose from price-to-beat when available. */
   moveVsWindowOpenPct: number;
+  /** In-window 1m path (Binance). Shape only; not the settlement oracle. */
+  path: SpotPath | null;
+  context: SpotContext | null;
 };
 
 export type ActorHealth =
@@ -131,7 +157,7 @@ export type TradeAction =
       kind: "EXIT";
       side: Side;
       order: IntendedOrder;
-      reason: "confidence_floor" | "window_end" | "switch";
+      reason: "confidence_floor" | "window_end" | "switch" | "take_profit" | "odds_bank" | "time_stop" | "adverse";
       why: string;
     }
   | {
@@ -160,6 +186,9 @@ export type PnLRecord = {
     | "window_end"
     | "settle"
     | "take_profit"
+    | "odds_bank"
+    | "time_stop"
+    | "adverse"
     | "confidence_floor";
 };
 
@@ -171,51 +200,120 @@ export type QuoteSlice = {
   lastTrade: number | null;
 };
 
+/**
+ * Compact briefing for Jev. Helpers are math, not orders —
+ * Jev chooses side + stance; the app only enforces risk limits.
+ */
 export type FactsForJev = {
-  market: {
-    slug: string;
-    question: string;
-    endsAt: string | null;
-    volume24hUsd: number;
-    up: QuoteSlice;
-    down: QuoteSlice;
+  rules: {
+    market: "btc_updown_5m";
+    settlement: string;
+    yourJob: string;
   };
-  btc: {
-    last: number;
-    change24hPct: number;
-    high24h: number;
-    low24h: number;
-    volume24hQuote: number;
-    moveVsWindowOpenPct: number;
-    windowOpen: number | null;
-  };
-  session: {
+  clock: {
     secondsRemaining: number | null;
     windowLengthSec: number;
-    position:
-      | { kind: "flat" }
-      | {
-          kind: "open";
-          side: Side;
-          size: number;
-          entryPrice: number;
-          mark: number;
-          uPnLUsd: number;
-          uPnLPct: number;
-          inProfit: boolean;
-        };
+    timeFrac: number | null;
   };
+  settlement: {
+    priceToBeat: number | null;
+    refPrice: number | null;
+    refSource: string;
+    twap60: number | null;
+    twap60AgeMs: number | null;
+    distanceUsd: number | null;
+    distanceBps: number | null;
+    sideImplied: Side | null;
+    movePct: number;
+  };
+  /**
+   * Spot vs the lagging settlement TWAP, and whether the current lead
+   * is bigger than the noise still left in the window.
+   */
+  tape: {
+    binanceLast: number;
+    /** Binance minus 60s TWAP, bps. Positive = spot above the average settlement uses. */
+    spotLeadBps: number | null;
+    /** Binance vs priceToBeat, bps. Live lead; settlement still prints the TWAP. */
+    spotDistanceBps: number | null;
+    /** Side after the 60s TWAP catches Binance, capped by seconds left. */
+    projectedSide: Side | null;
+    projectedDistanceBps: number | null;
+    /** False when sideImplied and projectedSide disagree — the print is stale. */
+    printAgreesWithSpot: boolean | null;
+    /** Change in settlement distance bps. Positive = moving up through the beat. */
+    leadBpsDelta: number | null;
+    leadWindowMs: number | null;
+    /** Typical remaining move (1σ) in USD. */
+    oneSigmaUsd: number | null;
+    /** Signed lead in units of remaining vol. Same scale as helpers.zScore. */
+    leadInSigma: number | null;
+    /** |leadInSigma| < 0.35 noise, < 0.8 lean, else decisive. */
+    leadQuality: "noise" | "lean" | "decisive" | "unknown";
+    /** High and low of this window are on opposite sides of the beat. */
+    straddledBeat: boolean | null;
+    minutesClosedUp: number | null;
+    minutesClosedDown: number | null;
+    lastMinuteSide: Side | null;
+    note: string;
+  };
+  path: {
+    window1m: SpotPath | null;
+    return15mPct: number | null;
+    sigma5m: number | null;
+  };
+  book: {
+    up: QuoteSlice;
+    down: QuoteSlice;
+    upMidTrail: number[];
+    downMidTrail: number[];
+    upVelPerMin: number | null;
+    downVelPerMin: number | null;
+    upMidDelta8s: number | null;
+    downMidDelta8s: number | null;
+  };
+  /** Precomputed signals Jev may use or override. */
+  helpers: {
+    fairPUp: number | null;
+    fairPDown: number | null;
+    zScore: number | null;
+    edgeUpVsAsk: number | null;
+    edgeDownVsAsk: number | null;
+    mispricingUp: number | null;
+    mispricingDown: number | null;
+    flashCrashSide: Side | null;
+    overextendedSide: Side | null;
+    regime: string;
+  };
+  position:
+    | { kind: "flat" }
+    | {
+        kind: "open";
+        side: Side;
+        size: number;
+        entryPrice: number;
+        mark: number;
+        uPnLUsd: number;
+        uPnLPct: number;
+        inProfit: boolean;
+      };
   meta: {
+    slug: string;
     marketSource: "live" | "fixture" | "stub";
     spotSource: "live" | "fixture" | "stub";
     composedAt: string;
   };
 };
 
+/** What Jev wants the bot to do this tick. */
+export type JudgeStance = "ENTER" | "HOLD" | "EXIT" | "ABSTAIN";
+
 export type JudgeOpinion = {
   side: Side;
   confidence: Confidence;
   probs?: { UP: number; DOWN: number };
+  /** Stance from Jev; if omitted, policy infers from conf + position. */
+  stance?: JudgeStance;
 };
 
 export interface MarketSource {
@@ -225,7 +323,8 @@ export interface MarketSource {
 }
 
 export interface SpotSource {
-  pullBtcPulse(): Promise<Sample<SpotPulse>>;
+  /** Optional windowStartUnix scopes 1m path to the active 5m slug. */
+  pullBtcPulse(opts?: { windowStartUnix?: number }): Promise<Sample<SpotPulse>>;
 }
 
 export interface Judge {
@@ -256,14 +355,20 @@ export type SessionConfig = {
   threshold: number;
   /** Max USD notional per ENTER. */
   betUsd: number;
-  /** Refuse ENTER if ask above this (default 0.70). */
+  /** Refuse ENTER if ask above this (default 0.60). */
   maxAsk: number;
   /** Require P(win) ≥ ask + minEdge (default 0.10). */
   minEdge: number;
-  /** Abstain from new ENTER when fewer seconds remain (default 90). */
+  /** Abstain from new ENTER when fewer seconds remain (default 45). */
   minSecondsToEnter: number;
-  /** Max ENTER actions per 5m window (default 1 — ride to end). */
+  /** 0 = unlimited ENTER/SWITCH fills per window. */
   maxEntersPerWindow: number;
+  /**
+   * Scalp take-profit fraction; ≤0 disables (prediction / ride-to-settle mode).
+   */
+  takeProfitPct: number;
+  /** Min seconds between filled ENTER/SWITCH in the same window. */
+  reenterCooldownSec: number;
   tickMs: number;
   staleAfterMs: number;
   windowLengthSec: number;

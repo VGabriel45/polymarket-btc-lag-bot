@@ -26,6 +26,8 @@ export function fixedSpotSource(input: FixedSpotInput): SpotSource {
         low24h: input.low24h ?? input.last * 0.98,
         volume24hQuote: input.volume24h,
         moveVsWindowOpenPct: input.moveVsWindowOpenPct ?? 0,
+        path: null,
+        context: null,
       };
       const pulledAt = nowIso();
       return {

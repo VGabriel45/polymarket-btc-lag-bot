@@ -1,4 +1,9 @@
-import { composeFacts } from "./compose.js";
+import { composeFacts, type SettlementRef } from "./compose.js";
+import {
+  fetchCryptoPrice,
+  windowStartFromSlug,
+} from "./adapters/polymarket/cryptoPrice.js";
+import { Twap60Feed } from "./adapters/polymarket/twapFeed.js";
 import {
   resolveWinner,
   secondsRemaining,
@@ -7,6 +12,12 @@ import {
   effectiveEndsAt,
 } from "./adapters/polymarket/wire.js";
 import { appendPnL, markUnrealizedUsd, readSummary, settlePnLUsd } from "./pnl/ledger.js";
+import {
+  appendTradeJournal,
+  tradeOutcome,
+  type TradeJournalEntry,
+} from "./pnl/journal.js";
+import { appendDecisionLog } from "./pnl/decisions.js";
 import { planTrade, planWindowEndExit } from "./policy.js";
 import {
   nowIso,
@@ -25,10 +36,17 @@ import {
   type WindowPhase,
 } from "./domain.js";
 import { summarizeAction, TraceRing, voiceLine } from "./trace.js";
+import type { RefTapeSample } from "./edge/tape.js";
 
 type ActorSlot<T> = {
   sample: Sample<T> | null;
   health: ActorHealth;
+};
+
+type OddsSample = {
+  atMs: number;
+  upMid: number;
+  downMid: number;
 };
 
 /**
@@ -52,14 +70,32 @@ export class WindowSession {
   private activeSlug: string | null = null;
   /** Last market sample for the window we are/were trading (settle after rollover). */
   private heldMarket: DomainMarket | null = null;
-  /** BTC price when the current 5m window was entered (for true moveVsWindowOpenPct). */
+  /** Settlement open / price-to-beat when known; else Binance proxy at window open. */
   private windowOpenBtc: number | null = null;
+  private settlement: SettlementRef | null = null;
   private entersThisWindow = 0;
+  private lastTradeAtMs: number | null = null;
+  /** Facts + Jev call captured when the current position was opened. */
+  private entryContext: {
+    facts: FactsForJev;
+    opinion: JudgeOpinion;
+    why: string;
+    openedAt: ReturnType<typeof nowIso>;
+  } | null = null;
+  /** Decision for the action about to execute (set in tickTrading). */
+  private pendingDecision: {
+    facts: FactsForJev;
+    opinion: JudgeOpinion;
+    why: string;
+  } | null = null;
   private lastOrder: IntendedOrder | null = null;
   private intentLog: IntendedOrder[] = [];
   private lastPnL: PnLRecord | null = null;
   private cumulativePnLUsd = 0;
   private stopLoop: (() => void) | null = null;
+  private readonly twap = new Twap60Feed();
+  private readonly oddsRing: OddsSample[] = [];
+  private readonly refRing: RefTapeSample[] = [];
 
   private constructor(cfg: SessionConfig) {
     this.cfg = cfg;
@@ -70,10 +106,11 @@ export class WindowSession {
     const summary = await readSummary(cfg.pnlPath);
     session.cumulativePnLUsd = summary.cumulativeUsd;
     session.lastPnL = summary.last;
+    session.twap.start();
     session.trace.pushActivity({
       channel: "sys",
       op: "boot",
-      detail: `live=${cfg.liveTrading} threshold=${cfg.threshold} betUsd=${cfg.betUsd}`,
+      detail: `live=${cfg.liveTrading} threshold=${cfg.threshold} betUsd=${cfg.betUsd} twap60=on`,
       ok: true,
     });
     return session;
@@ -149,6 +186,7 @@ export class WindowSession {
   async close(): Promise<void> {
     this.stopLoop?.();
     this.stopLoop = null;
+    this.twap.stop();
     this.trace.pushActivity({
       channel: "sys",
       op: "shutdown",
@@ -213,13 +251,17 @@ export class WindowSession {
     this.activeSlug = market.eventSlug;
     this.heldMarket = market;
     this.position = { kind: "flat" };
-    this.windowOpenBtc = this.spot.sample?.value.last ?? null;
+    await this.refreshSettlement(market.eventSlug);
+    this.oddsRing.length = 0;
+    this.refRing.length = 0;
     this.entersThisWindow = 0;
+    this.lastTradeAtMs = null;
+    this.entryContext = null;
     this.phase = "trading";
     this.trace.pushActivity({
       channel: "sys",
       op: "window_open",
-      detail: `${market.eventSlug} btcOpen=${this.windowOpenBtc ?? "?"}`,
+      detail: `${market.eventSlug} ptb=${this.windowOpenBtc ?? "?"} src=${this.settlement?.source ?? "?"}`,
       ok: true,
     });
     return this.tickTrading(at);
@@ -284,6 +326,11 @@ export class WindowSession {
       return this.tickSettleOrRecorded(at);
     }
 
+    await this.refreshSettlement(
+      this.activeSlug ?? marketSample.value.eventSlug,
+    );
+    this.recordOdds(marketSample.value);
+    this.recordRef();
     const composed = composeFacts(
       marketSample,
       this.spot.sample!,
@@ -292,6 +339,10 @@ export class WindowSession {
       this.position,
       this.cfg.windowLengthSec,
       this.windowOpenBtc,
+      this.settlement,
+      this.twap.latest(),
+      this.oddsMomentum(),
+      this.refRing,
     );
 
     if (!composed.ok) {
@@ -330,6 +381,13 @@ export class WindowSession {
     }
 
     const rem = secondsRemaining(effectiveEndsAt(market), at);
+    const f = composed.facts;
+    const fairPHeld =
+      this.position.kind === "open"
+        ? this.position.side === "UP"
+          ? f.helpers.fairPUp
+          : f.helpers.fairPDown
+        : null;
     const action = planTrade(this.position, opinion, market, at, {
       threshold: this.cfg.threshold,
       betUsd: this.cfg.betUsd,
@@ -339,7 +397,18 @@ export class WindowSession {
       secondsRemaining: rem,
       maxEntersPerWindow: this.cfg.maxEntersPerWindow,
       entersThisWindow: this.entersThisWindow,
+      takeProfitPct: this.cfg.takeProfitPct,
+      reenterCooldownSec: this.cfg.reenterCooldownSec,
+      lastTradeAtMs: this.lastTradeAtMs,
+      nowMs: Date.now(),
+      fairPHeld,
+      openedAtMs:
+        this.position.kind === "open"
+          ? Date.parse(this.position.openedAt)
+          : null,
+      distanceBps: f.settlement.distanceBps,
     });
+    this.pendingDecision = { facts: f, opinion, why: action.kind === "ENTER" || action.kind === "SWITCH" ? action.why : "" };
     this.trace.pushActivity({
       channel: "policy",
       op: "planTrade",
@@ -419,6 +488,7 @@ export class WindowSession {
         this.activeSlug = null;
         this.heldMarket = null;
         this.windowOpenBtc = null;
+        this.settlement = null;
         return this.tickAwaiting(at);
       }
       return this.snapshot(
@@ -521,6 +591,7 @@ export class WindowSession {
       this.activeSlug = null;
       this.heldMarket = null;
       this.windowOpenBtc = null;
+      this.settlement = null;
       return this.tickAwaiting(at);
     }
 
@@ -567,11 +638,52 @@ export class WindowSession {
       "append",
       async () => {
         await appendPnL(record, this.cfg.pnlPath);
+        await this.writeJournal(args, pnlUsd);
       },
       () => `${args.reason} pnl=$${pnlUsd.toFixed(2)}`,
     );
     this.lastPnL = record;
     this.cumulativePnLUsd += pnlUsd;
+    this.entryContext = null;
+  }
+
+  private async writeJournal(
+    args: {
+      slug: string;
+      at: ReturnType<typeof nowIso>;
+      side: import("./domain.js").Side;
+      entryPrice: number;
+      exitPrice: number;
+      size: number;
+      reason: PnLRecord["reason"];
+    },
+    pnlUsd: number,
+  ): Promise<void> {
+    const ctx = this.entryContext;
+    if (!ctx) return;
+    const entry: TradeJournalEntry = {
+      id: `${args.slug}:${ctx.openedAt}:${args.side}`,
+      openedAt: ctx.openedAt,
+      closedAt: args.at,
+      slug: args.slug,
+      side: args.side,
+      entryPrice: args.entryPrice,
+      exitPrice: args.exitPrice,
+      size: args.size,
+      pnlUsd,
+      outcome: tradeOutcome(pnlUsd),
+      closeReason: args.reason,
+      mode: this.cfg.liveTrading ? "live" : "dry-run",
+      decision: {
+        side: ctx.opinion.side,
+        confidence: ctx.opinion.confidence,
+        stance: ctx.opinion.stance ?? null,
+        probs: ctx.opinion.probs ?? null,
+        why: ctx.why,
+      },
+      context: ctx.facts,
+    };
+    await appendTradeJournal(entry, this.cfg.pnlPath);
   }
 
   private async execute(
@@ -614,9 +726,17 @@ export class WindowSession {
               ? "switch"
               : action.kind === "EXIT" && action.reason === "window_end"
                 ? "window_end"
-                : action.kind === "EXIT" && action.reason === "confidence_floor"
-                  ? "confidence_floor"
-                  : "exit",
+                : action.kind === "EXIT" && action.reason === "take_profit"
+                  ? "take_profit"
+                  : action.kind === "EXIT" && action.reason === "odds_bank"
+                    ? "odds_bank"
+                : action.kind === "EXIT" && action.reason === "time_stop"
+                  ? "time_stop"
+                : action.kind === "EXIT" && action.reason === "adverse"
+                  ? "adverse"
+                  : action.kind === "EXIT" && action.reason === "confidence_floor"
+                    ? "confidence_floor"
+                    : "exit",
         });
       }
     } else if (
@@ -638,14 +758,34 @@ export class WindowSession {
     }
 
     this.position = result.position;
-    // Count ENTER only when we actually opened (FOK may kill with no fill).
-    if (
+    // Count filled ENTER/SWITCH toward the per-window cap (FOK may no-op).
+    const entered =
       action.kind === "ENTER" &&
       openBefore.kind === "flat" &&
-      result.position.kind === "open"
-    ) {
+      result.position.kind === "open";
+    const switched =
+      action.kind === "SWITCH" &&
+      openBefore.kind === "open" &&
+      result.position.kind === "open" &&
+      result.position.side !== openBefore.side;
+    if (entered || switched) {
       this.entersThisWindow += 1;
+      this.lastTradeAtMs = Date.now();
+      const pending = this.pendingDecision;
+      if (pending) {
+        const open = result.position;
+        this.entryContext = {
+          facts: pending.facts,
+          opinion: pending.opinion,
+          why:
+            action.kind === "ENTER" || action.kind === "SWITCH"
+              ? action.why
+              : pending.why,
+          openedAt: open.kind === "open" ? open.openedAt : at,
+        };
+      }
     }
+    this.pendingDecision = null;
     for (const order of result.orders) {
       await this.cfg.pen.record(order);
       this.lastOrder = order;
@@ -671,17 +811,150 @@ export class WindowSession {
 
   private async refreshSpot(): Promise<void> {
     try {
+      const windowStartUnix = this.activeSlug
+        ? (windowStartFromSlug(this.activeSlug) ?? undefined)
+        : undefined;
       this.spot.sample = await this.trace.timed(
         "binance",
         "pullBtcPulse",
-        () => this.cfg.spot.pullBtcPulse(),
-        (s) => `${s.source} $${s.value.last.toFixed(0)}`,
+        () => this.cfg.spot.pullBtcPulse({ windowStartUnix }),
+        (s) =>
+          `${s.source} $${s.value.last.toFixed(0)} path=${s.value.path?.bars ?? 0}m`,
       );
       this.spot.health = { ok: true };
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       this.spot.health = { ok: false, code: "transport", detail };
     }
+  }
+
+  /** Prefer Polymarket crypto-price open as Price to Beat; refresh live Chainlink print. */
+  private async refreshSettlement(slug: string): Promise<void> {
+    const start = windowStartFromSlug(slug);
+    if (start == null) {
+      if (this.windowOpenBtc == null) {
+        this.windowOpenBtc = this.spot.sample?.value.last ?? null;
+      }
+      this.settlement = {
+        priceToBeat: this.windowOpenBtc,
+        chainlinkLast: null,
+        completed: false,
+        source: "unavailable",
+      };
+      return;
+    }
+    try {
+      const snap = await this.trace.timed(
+        "gamma",
+        "cryptoPrice",
+        () => fetchCryptoPrice(start),
+        (s) =>
+          s
+            ? `open=${s.openPrice ?? "?"} close=${s.closePrice ?? "?"} done=${s.completed}`
+            : "null",
+      );
+      if (snap?.openPrice != null && snap.openPrice > 0) {
+        this.windowOpenBtc = snap.openPrice;
+        this.settlement = {
+          priceToBeat: snap.openPrice,
+          chainlinkLast: snap.closePrice,
+          completed: snap.completed,
+          source: "polymarket_crypto_price",
+        };
+        return;
+      }
+    } catch {
+      /* fall through to Binance proxy */
+    }
+    if (this.windowOpenBtc == null) {
+      this.windowOpenBtc = this.spot.sample?.value.last ?? null;
+    }
+    this.settlement = {
+      priceToBeat: this.windowOpenBtc,
+      chainlinkLast: null,
+      completed: false,
+      source: "unavailable",
+    };
+  }
+
+  private recordRef(): void {
+    const binance = this.spot.sample?.value.last;
+    if (binance == null || !(binance > 0)) return;
+    const twap = this.twap.latest();
+    const now = Date.now();
+    this.refRing.push({
+      atMs: now,
+      binance,
+      twap: twap != null && twap.value > 0 ? twap.value : null,
+    });
+    while (this.refRing.length > 24) this.refRing.shift();
+    while (this.refRing.length > 0 && now - this.refRing[0]!.atMs > 45_000) {
+      this.refRing.shift();
+    }
+  }
+
+  private recordOdds(market: DomainMarket): void {
+    const now = Date.now();
+    this.oddsRing.push({
+      atMs: now,
+      upMid: market.bySide.UP.mid,
+      downMid: market.bySide.DOWN.mid,
+    });
+    // Keep ~30s of samples (tick ~3s → ~10).
+    while (this.oddsRing.length > 12) this.oddsRing.shift();
+    // Drop ancient samples.
+    while (
+      this.oddsRing.length > 0 &&
+      now - this.oddsRing[0]!.atMs > 30_000
+    ) {
+      this.oddsRing.shift();
+    }
+  }
+
+  private oddsMomentum(): {
+    upMidDelta: number | null;
+    downMidDelta: number | null;
+    upMids: number[];
+    downMids: number[];
+    spanMs: number | null;
+  } {
+    const upMids = this.oddsRing.map((s) => s.upMid);
+    const downMids = this.oddsRing.map((s) => s.downMid);
+    if (this.oddsRing.length < 2) {
+      return {
+        upMidDelta: null,
+        downMidDelta: null,
+        upMids,
+        downMids,
+        spanMs: null,
+      };
+    }
+    const newest = this.oddsRing[this.oddsRing.length - 1]!;
+    let older = this.oddsRing[0]!;
+    for (let i = this.oddsRing.length - 2; i >= 0; i--) {
+      const s = this.oddsRing[i]!;
+      if (newest.atMs - s.atMs >= 8_000) {
+        older = s;
+        break;
+      }
+    }
+    const spanMs = newest.atMs - this.oddsRing[0]!.atMs;
+    if (newest.atMs - older.atMs < 5_000) {
+      return {
+        upMidDelta: null,
+        downMidDelta: null,
+        upMids,
+        downMids,
+        spanMs: spanMs > 0 ? spanMs : null,
+      };
+    }
+    return {
+      upMidDelta: newest.upMid - older.upMid,
+      downMidDelta: newest.downMid - older.downMid,
+      upMids,
+      downMids,
+      spanMs: spanMs > 0 ? spanMs : null,
+    };
   }
 
   private intentTail(): ReadonlyArray<IntendedOrder> {
@@ -716,6 +989,44 @@ export class WindowSession {
     });
 
     const voice = voiceLine(action, opinion, this.cfg.threshold);
+    const unrealizedPnLUsd = markUnrealizedUsd(this.position, m?.value ?? null);
+
+    appendDecisionLog(
+      {
+        tickId: this.tickId,
+        at,
+        phase: this.phase,
+        slug:
+          facts?.meta.slug ??
+          m?.value.eventSlug ??
+          (this.position.kind === "open" ? this.position.slug : null),
+        secondsRemaining: rem,
+        mode: this.cfg.liveTrading ? "live" : "dry-run",
+        position:
+          this.position.kind === "flat"
+            ? { kind: "flat" }
+            : {
+                kind: "open",
+                side: this.position.side,
+                size: this.position.size,
+                entryPrice: this.position.entryPrice,
+                slug: this.position.slug,
+                openedAt: this.position.openedAt,
+              },
+        unrealizedPnLUsd,
+        action,
+        jev: opinion
+          ? {
+              side: opinion.side,
+              confidence: opinion.confidence,
+              stance: opinion.stance ?? null,
+              probs: opinion.probs ?? null,
+            }
+          : null,
+        context: facts,
+      },
+      this.cfg.pnlPath,
+    );
 
     return {
       tickId: this.tickId,
@@ -750,7 +1061,8 @@ export class WindowSession {
             high24h: s.value.high24h,
             low24h: s.value.low24h,
             volume24hQuote: s.value.volume24hQuote,
-            moveVsWindowOpenPct: s.value.moveVsWindowOpenPct,
+            moveVsWindowOpenPct:
+              facts?.settlement.movePct ?? s.value.moveVsWindowOpenPct,
             source: s.source,
           }
         : null,
@@ -764,10 +1076,7 @@ export class WindowSession {
       intentLogTail: this.intentTail(),
       lastPnL: this.lastPnL,
       cumulativePnLUsd: this.cumulativePnLUsd,
-      unrealizedPnLUsd: markUnrealizedUsd(
-        this.position,
-        m?.value ?? null,
-      ),
+      unrealizedPnLUsd,
       decisionLog: this.trace.decisions.slice(),
       activityLog: this.trace.activity.slice(),
       tickMs: this.cfg.tickMs,
