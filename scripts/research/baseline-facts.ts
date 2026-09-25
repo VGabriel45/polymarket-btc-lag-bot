@@ -6,7 +6,7 @@
  */
 import { composeFacts } from "./baseline/compose.js";
 import type { DomainMarket, SpotPath, SpotContext, Sample, SpotPulse, IsoTime, TokenId } from "./baseline/domain.js";
-import { PRE_SEC, bookFromMid, type HistWindow } from "./reconstruct.js";
+import { PRE_SEC, type Book, type HistWindow } from "./reconstruct.js";
 
 const iso = (sec: number) => new Date(sec * 1000).toISOString() as IsoTime;
 
@@ -47,16 +47,16 @@ function context(b: ReturnType<typeof bars1m>): SpotContext | null {
   };
 }
 
-export function baselineFacts(w: HistWindow, cl: number[], t: number, pUp: number) {
+export function baselineFacts(w: HistWindow, cl: number[], t: number, book: Book) {
+  const pUp = book.mid;
   const bin = w.spot1s;
   const i = t - (w.start - PRE_SEC); // index of second t
-  const book = bookFromMid(pUp);
   const market: DomainMarket = {
     eventSlug: w.slug, question: "Bitcoin Up or Down 5m", conditionId: "", endsAt: iso(w.start + 300),
     volume24hUsd: 0, closed: false, active: true, outcomePrices: null,
     bySide: {
-      UP: { tokenId: "up" as TokenId, outcomeLabel: "Up", mid: pUp, bestBid: book.upBid, bestAsk: book.upAsk, spread: 0.01, lastTrade: pUp },
-      DOWN: { tokenId: "down" as TokenId, outcomeLabel: "Down", mid: 1 - pUp, bestBid: book.downBid, bestAsk: book.downAsk, spread: 0.01, lastTrade: 1 - pUp },
+      UP: { tokenId: "up" as TokenId, outcomeLabel: "Up", mid: pUp, bestBid: book.upBid, bestAsk: book.upAsk, spread: book.upAsk - book.upBid, lastTrade: pUp },
+      DOWN: { tokenId: "down" as TokenId, outcomeLabel: "Down", mid: 1 - pUp, bestBid: book.downBid, bestAsk: book.downAsk, spread: book.downAsk - book.downBid, lastTrade: 1 - pUp },
     },
   };
   const spot: SpotPulse = {

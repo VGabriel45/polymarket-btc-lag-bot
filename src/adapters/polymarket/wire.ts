@@ -19,6 +19,8 @@ export type GammaMarketWire = {
   volume_24hr?: number | string;
   closed?: boolean;
   active?: boolean;
+  feesEnabled?: boolean;
+  feeSchedule?: { exponent?: number; rate?: number; takerOnly?: boolean; rebateRate?: number } | null;
 };
 
 export type GammaEventWire = {
@@ -27,6 +29,8 @@ export type GammaEventWire = {
   closed?: boolean;
   active?: boolean;
   markets?: GammaMarketWire[];
+  /** Official settlement values (Chainlink TWAP60 at start / end); absent while the window is live. */
+  eventMetadata?: { priceToBeat?: number | string | null; finalPrice?: number | string | null } | null;
 };
 
 export type ClobSideQuotes = {
@@ -102,61 +106,6 @@ export function windowHasEnded(
   if (market.closed) return true;
   const rem = secondsRemaining(effectiveEndsAt(market), now);
   return rem !== null && rem <= 0;
-}
-
-/**
- * True when the live feed has moved on from the window we were trading,
- * or the held window's clock/closed flag says it's over.
- */
-export function shouldCloseWindow(args: {
-  activeSlug: string | null;
-  position: { kind: "flat" } | { kind: "open"; slug: string };
-  market: DomainMarket;
-  now?: IsoTime | string | number;
-}): boolean {
-  const { activeSlug, position, market } = args;
-  const now = args.now ?? Date.now();
-  const heldSlug =
-    position.kind === "open" ? position.slug : activeSlug;
-
-  if (heldSlug != null && market.eventSlug !== heldSlug) {
-    return true; // gamma already serving next window
-  }
-  if (heldSlug != null && activeBtcUpDownSlug(
-    typeof now === "number" ? now : Date.parse(String(now)),
-  ) !== heldSlug) {
-    return true; // wall clock rolled past held slug
-  }
-  if (heldSlug == null || market.eventSlug === heldSlug) {
-    if (market.closed || !market.active) return true;
-    if (windowHasEnded(market, now)) return true;
-  }
-  return false;
-}
-
-/**
- * Resolve binary winner from Gamma outcomePrices / closed mids.
- * Winning share price ≈ 1, losing ≈ 0.
- */
-export function resolveWinner(market: DomainMarket): Side | null {
-  const prices = market.outcomePrices;
-  if (prices) {
-    const up = prices.UP;
-    const down = prices.DOWN;
-    if (up != null && down != null) {
-      if (up >= 0.95 && down <= 0.05) return "UP";
-      if (down >= 0.95 && up <= 0.05) return "DOWN";
-      if (up > down && up >= 0.7) return "UP";
-      if (down > up && down >= 0.7) return "DOWN";
-    }
-  }
-  if (market.closed) {
-    const upMid = market.bySide.UP.mid;
-    const downMid = market.bySide.DOWN.mid;
-    if (upMid >= 0.95 && downMid <= 0.05) return "UP";
-    if (downMid >= 0.95 && upMid <= 0.05) return "DOWN";
-  }
-  return null;
 }
 
 function mapOutcomePrices(
@@ -255,9 +204,21 @@ export function domainMarketFromGamma(
     volume24hUsd: vol,
     closed,
     active: Boolean(active),
-    outcomePrices: mappedPrices,
+    outcomePrices: closed ? mappedPrices : null,
+    feeRate: feeRateOf(market),
+    priceToBeat: toNum(event.eventMetadata?.priceToBeat),
+    finalPrice: toNum(event.eventMetadata?.finalPrice),
     bySide,
   };
+}
+
+/** Taker fee rate from Gamma feeSchedule (fee = shares * rate * p * (1-p) for exponent 1); 0 when fees are disabled. */
+export function feeRateOf(m: GammaMarketWire): number | null {
+  if (m.feesEnabled === false) return 0;
+  const fs = m.feeSchedule;
+  if (!fs || typeof fs.rate !== "number" || !Number.isFinite(fs.rate)) return null;
+  if (fs.exponent != null && fs.exponent !== 1) return null; // unknown fee curve: refuse to trade
+  return fs.rate;
 }
 
 /** Domain-shaped fixture JSON → DomainMarket (re-brands token ids). */
@@ -275,6 +236,9 @@ export function domainMarketFromDomainJson(raw: unknown): DomainMarket {
     closed: Boolean(o.closed ?? false),
     active: o.active !== false,
     outcomePrices: o.outcomePrices ?? null,
+    feeRate: o.feeRate ?? null,
+    priceToBeat: o.priceToBeat ?? null,
+    finalPrice: o.finalPrice ?? null,
     bySide: {
       UP: {
         ...o.bySide.UP,

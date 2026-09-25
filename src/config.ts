@@ -1,38 +1,30 @@
 import { resolve } from "node:path";
-import { autoMarketSource } from "./adapters/polymarket/auto.js";
 import { fixtureMarketSource } from "./adapters/polymarket/fixture.js";
 import { liveMarketSource } from "./adapters/polymarket/live.js";
-import { binanceSpotSource } from "./adapters/binance/live.js";
-import { fixedSpotSource } from "./adapters/binance/fixed.js";
+import { RtdsFeed } from "./adapters/polymarket/rtds.js";
 import { typeSafeJudge } from "./adapters/jev/typesafe.js";
-import { stubJudge } from "./adapters/jev/stub.js";
-import { applyDry } from "./broker/dry.js";
-import { LiveBroker } from "./broker/live.js";
+import { dryExecutor } from "./broker/dry.js";
+import { LiveBroker, liveExecutor } from "./broker/live.js";
 import { logPen } from "./dryrun/log-pen.js";
+import { loadCalibration, type CalibrationFile } from "./edge/calibration.js";
 import { defaultPnLPath } from "./pnl/ledger.js";
-import type {
-  Judge,
-  MarketSource,
-  OrderExecutor,
-  SessionConfig,
-  SpotSource,
-} from "./domain.js";
+import type { Judge, MarketSource, OrderExecutor, SessionConfig } from "./domain.js";
 
 export type EnvBag = {
   TYPESAFE_API_KEY?: string;
+  USE_JEV?: string;
   POLYMARKET_SOURCE?: string;
   BTC_UPDOWN_SLUG?: string;
   TICK_MS?: string;
-  ACT_THRESHOLD?: string;
   BET_USD?: string;
-  MAX_ASK?: string;
   MIN_EDGE?: string;
   MIN_SECONDS_TO_ENTER?: string;
-  MAX_ENTERS_PER_WINDOW?: string;
-  TAKE_PROFIT_PCT?: string;
-  REENTER_COOLDOWN_SEC?: string;
+  MAX_SECONDS_TO_ENTER?: string;
+  JEV_EVERY_MS?: string;
+  MAX_DAILY_LOSS_USD?: string;
+  MAX_CONSECUTIVE_LOSSES?: string;
+  MAX_OPEN_EXPOSURE_USD?: string;
   FIXTURE_PATH?: string;
-  STALE_AFTER_MS?: string;
   LIVE_TRADING?: string;
   PNL_PATH?: string;
   WALLET_PVK?: string;
@@ -42,11 +34,12 @@ export type EnvBag = {
 };
 
 export type LoadConfigOptions = {
-  stubJudge?: boolean;
-  fixedSpot?: boolean;
-  stubConfidence?: number;
-  stubSide?: "UP" | "DOWN";
+  /** --dry-run: forces paper trading regardless of LIVE_TRADING. */
+  forceDry?: boolean;
+  /** --no-jev: run the fair+mid calibrator only. */
+  noJev?: boolean;
   overrides?: Partial<SessionConfig>;
+  calibration?: CalibrationFile;
 };
 
 function num(raw: string | undefined, fallback: number): number {
@@ -55,144 +48,66 @@ function num(raw: string | undefined, fallback: number): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
-function marketFromEnv(env: EnvBag, fixturePath: string): MarketSource {
-  const source = (env.POLYMARKET_SOURCE ?? "auto").toLowerCase();
-  const slugOverride = env.BTC_UPDOWN_SLUG || undefined;
-  if (source === "fixture") return fixtureMarketSource(fixturePath);
-  if (source === "live") return liveMarketSource({ slugOverride });
-  return autoMarketSource({ slugOverride, fixturePath });
-}
-
-function dryExecutor(): OrderExecutor {
-  return {
-    async apply(position, action, market, at) {
-      return applyDry(position, action, market, at);
-    },
-  };
-}
-
 /**
- * Build SessionConfig from env. Fail-loud if TYPESAFE_API_KEY missing unless stub.
- * LIVE_TRADING=1 posts via deposit-wallet CLOB v2 (POLY_1271).
+ * Build SessionConfig from env. There is no silent fallback: the market source must be `live` (default)
+ * or explicitly `fixture` (dry-run only); a missing Jev key is an error unless --no-jev / USE_JEV=0.
  */
-export function loadConfig(
-  env: NodeJS.ProcessEnv | EnvBag,
-  opts: LoadConfigOptions = {},
-): SessionConfig {
+export function loadConfig(env: NodeJS.ProcessEnv | EnvBag, opts: LoadConfigOptions = {}): SessionConfig & { calibration: CalibrationFile } {
   const e = env as EnvBag;
-  const fixturePath = resolve(
-    e.FIXTURE_PATH ?? "fixtures/btc-updown-active.json",
-  );
-  const threshold = num(e.ACT_THRESHOLD, 0.9);
-  const betUsd = num(e.BET_USD, 1);
-  const maxAsk = num(e.MAX_ASK, 0.6);
-  const minEdge = num(e.MIN_EDGE, 0.1);
-  const minSecondsToEnter = Math.max(
-    0,
-    Math.floor(num(e.MIN_SECONDS_TO_ENTER, 45)),
-  );
-  const maxEntersPerWindow = Math.max(
-    0,
-    Math.floor(num(e.MAX_ENTERS_PER_WINDOW, 0)),
-  );
-  const takeProfitPct = num(e.TAKE_PROFIT_PCT, 0.15);
-  const reenterCooldownSec = Math.max(
-    0,
-    Math.floor(num(e.REENTER_COOLDOWN_SEC, 5)),
-  );
-  const tickMs = num(e.TICK_MS, 2_000);
-  const staleAfterMs = num(e.STALE_AFTER_MS, 120_000);
-  const liveTrading = e.LIVE_TRADING === "1" || e.LIVE_TRADING === "true";
-  const sourceName = (e.POLYMARKET_SOURCE ?? "auto").toLowerCase();
-  if (liveTrading && sourceName === "fixture") {
-    throw new Error(
-      "Refusing LIVE_TRADING with POLYMARKET_SOURCE=fixture (fake token IDs)",
-    );
-  }
-  const pnlPath = resolve(e.PNL_PATH ?? defaultPnLPath());
+  const cal = opts.calibration ?? loadCalibration();
+  const liveTrading = !opts.forceDry && (e.LIVE_TRADING === "1" || e.LIVE_TRADING === "true");
+  const source = (e.POLYMARKET_SOURCE ?? "live").toLowerCase();
+  if (source !== "live" && source !== "fixture") throw new Error(`POLYMARKET_SOURCE must be live|fixture, got ${source}`);
+  if (liveTrading && source !== "live") throw new Error("Refusing LIVE_TRADING with POLYMARKET_SOURCE=fixture (fake token IDs)");
 
-  let judge: Judge;
-  let spot: SpotSource;
-
-  if (opts.stubJudge || opts.overrides?.judge) {
-    if (liveTrading) {
-      throw new Error(
-        "Refusing LIVE_TRADING with --stub-judge (would trade on fake signals)",
-      );
-    }
-    judge =
-      opts.overrides?.judge ??
-      stubJudge({
-        side: opts.stubSide ?? "UP",
-        confidence: opts.stubConfidence ?? 0.91,
-      });
-  } else {
+  const useJev = !opts.noJev && e.USE_JEV !== "0";
+  let judge: Judge | null = null;
+  if (opts.overrides && "judge" in opts.overrides) {
+    if (liveTrading) throw new Error("Refusing LIVE_TRADING with an injected judge");
+    judge = opts.overrides.judge ?? null;
+  } else if (useJev) {
     const apiKey = e.TYPESAFE_API_KEY?.trim();
-    if (!apiKey) {
-      throw new Error(
-        "TYPESAFE_API_KEY is required (or pass --stub-judge for offline smoke)",
-      );
-    }
+    if (!apiKey) throw new Error("TYPESAFE_API_KEY is required (or pass --no-jev)");
     judge = typeSafeJudge({ apiKey, model: "jev-1.13.0" });
   }
 
-  if (opts.overrides?.spot) {
-    spot = opts.overrides.spot;
-  } else if (opts.fixedSpot) {
-    spot = fixedSpotSource({
-      last: 95_200,
-      change24hPct: 1.4,
-      volume24h: 1.2e9,
-    });
-  } else {
-    spot = binanceSpotSource();
-  }
-
-  const polymarket =
-    opts.overrides?.polymarket ?? marketFromEnv(e, fixturePath);
-  const pen = opts.overrides?.pen ?? logPen();
+  const polymarket: MarketSource =
+    opts.overrides?.polymarket ??
+    (source === "fixture" ? fixtureMarketSource(resolve(e.FIXTURE_PATH ?? "fixtures/btc-updown-active.json")) : liveMarketSource({ slugOverride: e.BTC_UPDOWN_SLUG || undefined }));
 
   let executor: OrderExecutor;
   if (opts.overrides?.executor) {
+    if (liveTrading) throw new Error("Refusing LIVE_TRADING with an injected executor");
     executor = opts.overrides.executor;
   } else if (liveTrading) {
     const pk = e.WALLET_PVK?.trim();
     if (!pk) throw new Error("LIVE_TRADING=1 requires WALLET_PVK");
-    const live = new LiveBroker({
-      privateKey: pk,
-      funderAddress: e.POLYMARKET_FUNDER?.trim(),
-      rpcUrl: e.POLYGON_RPC_URL,
-      signatureType: num(e.SIGNATURE_TYPE, 3),
-    });
-    executor = {
-      apply: (position, action, market, at) =>
-        live.apply(position, action, market, at),
-    };
+    executor = liveExecutor(new LiveBroker({ privateKey: pk, funderAddress: e.POLYMARKET_FUNDER?.trim(), rpcUrl: e.POLYGON_RPC_URL, signatureType: num(e.SIGNATURE_TYPE, 3) }));
   } else {
     executor = dryExecutor();
   }
 
+  const o = opts.overrides ?? {};
   return {
+    calibration: cal,
     polymarket,
-    spot,
+    feed: o.feed ?? new RtdsFeed(),
     judge,
-    pen,
-    threshold: opts.overrides?.threshold ?? threshold,
-    betUsd: opts.overrides?.betUsd ?? betUsd,
-    maxAsk: opts.overrides?.maxAsk ?? maxAsk,
-    minEdge: opts.overrides?.minEdge ?? minEdge,
-    minSecondsToEnter:
-      opts.overrides?.minSecondsToEnter ?? minSecondsToEnter,
-    maxEntersPerWindow:
-      opts.overrides?.maxEntersPerWindow ?? maxEntersPerWindow,
-    takeProfitPct: opts.overrides?.takeProfitPct ?? takeProfitPct,
-    reenterCooldownSec:
-      opts.overrides?.reenterCooldownSec ?? reenterCooldownSec,
-    tickMs: opts.overrides?.tickMs ?? tickMs,
-    staleAfterMs: opts.overrides?.staleAfterMs ?? staleAfterMs,
-    windowLengthSec: opts.overrides?.windowLengthSec ?? 300,
-    pnlPath: opts.overrides?.pnlPath ?? pnlPath,
-    liveTrading: opts.overrides?.liveTrading ?? liveTrading,
+    pen: o.pen ?? logPen(),
+    betUsd: o.betUsd ?? num(e.BET_USD, 1),
+    minEdge: o.minEdge ?? num(e.MIN_EDGE, cal.minEdge),
+    minSecondsToEnter: o.minSecondsToEnter ?? num(e.MIN_SECONDS_TO_ENTER, cal.minSecondsToEnter),
+    maxSecondsToEnter: o.maxSecondsToEnter ?? num(e.MAX_SECONDS_TO_ENTER, cal.maxSecondsToEnter),
+    jevEveryMs: o.jevEveryMs ?? num(e.JEV_EVERY_MS, 10_000),
+    tickMs: o.tickMs ?? num(e.TICK_MS, 2_000),
+    pnlPath: o.pnlPath ?? resolve(e.PNL_PATH ?? defaultPnLPath()),
+    liveTrading,
     executor,
+    risk: o.risk ?? {
+      maxDailyLossUsd: num(e.MAX_DAILY_LOSS_USD, 5),
+      maxConsecutiveLosses: num(e.MAX_CONSECUTIVE_LOSSES, 6),
+      maxOpenExposureUsd: num(e.MAX_OPEN_EXPOSURE_USD, 5),
+    },
+    now: o.now ?? (() => Date.now()),
   };
 }

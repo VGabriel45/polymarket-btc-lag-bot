@@ -1,53 +1,70 @@
 import { appendFile, mkdir } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import type {
-  FactsForJev,
-  IsoTime,
-  JudgeOpinion,
-  Side,
-} from "../domain.js";
+import type { IsoTime, OpenPosition, Side, TradeAction } from "../domain.js";
+import type { JevFeatures } from "../adapters/jev/questions.js";
 
-export type TradeJournalEntry = {
-  id: string;
-  openedAt: IsoTime;
-  closedAt: IsoTime;
-  slug: string;
-  side: Side;
-  entryPrice: number;
-  exitPrice: number;
-  size: number;
-  pnlUsd: number;
-  outcome: "win" | "loss" | "scratch";
-  closeReason: string;
-  mode: "dry-run" | "live";
-  /** Jev's call at the moment of entry. */
-  decision: {
-    side: Side;
-    confidence: number;
-    stance: string | null;
-    probs: { UP: number; DOWN: number } | null;
-    why: string;
-  };
-  /** Compact facts Jev saw when it chose to enter. */
-  context: FactsForJev;
+/** Why an entry was taken: the exact inputs to the gate. */
+export type EntryContext = {
+  state: Record<string, unknown>;
+  fairPUp: number;
+  midUp: number;
+  pFinalUp: number;
+  usedJev: boolean;
+  jev: JevFeatures | null;
+  beatSource: string;
 };
 
-function journalPath(pnlPath: string): string {
-  const dir = dirname(resolve(pnlPath));
-  return resolve(dir, "trades.jsonl");
+export type TradeJournalEntry = {
+  kind: "entry" | "settle";
+  at: IsoTime;
+  slug: string;
+  side: Side;
+  size: number;
+  entryPrice: number;
+  feeUsd: number;
+  mode: "dry-run" | "live";
+  winner?: Side;
+  pnlUsd?: number;
+  context?: EntryContext;
+};
+
+let chain: Promise<void> = Promise.resolve();
+function appendLine(path: string, obj: unknown): void {
+  chain = chain
+    .then(async () => {
+      await mkdir(dirname(path), { recursive: true });
+      await appendFile(path, `${JSON.stringify(obj)}\n`, "utf8");
+    })
+    .catch(() => {
+      /* a missed log line must not stop the tick */
+    });
+}
+export function flushJournals(): Promise<void> {
+  return chain;
 }
 
-export async function appendTradeJournal(
-  entry: TradeJournalEntry,
-  pnlPath: string,
-): Promise<void> {
-  const path = journalPath(pnlPath);
-  await mkdir(dirname(path), { recursive: true });
-  await appendFile(path, `${JSON.stringify(entry)}\n`, "utf8");
+export function appendTradeJournal(e: TradeJournalEntry, pnlPath: string): void {
+  appendLine(resolve(dirname(resolve(pnlPath)), "trades-v2.jsonl"), e);
 }
 
-export function tradeOutcome(pnlUsd: number): "win" | "loss" | "scratch" {
-  if (pnlUsd > 0.005) return "win";
-  if (pnlUsd < -0.005) return "loss";
-  return "scratch";
+export type DecisionLogEntry = {
+  tickId: number;
+  at: IsoTime;
+  phase: string;
+  slug: string | null;
+  secondsRemaining: number | null;
+  mode: "dry-run" | "live";
+  position: OpenPosition | { kind: "flat" };
+  action: TradeAction;
+  fairPUp: number | null;
+  midUp: number | null;
+  pFinalUp: number | null;
+  jev: JevFeatures | null;
+  beat: number | null;
+  beatSource: string | null;
+  state: Record<string, unknown> | null;
+};
+
+export function appendDecisionLog(e: DecisionLogEntry, pnlPath: string): void {
+  appendLine(resolve(dirname(resolve(pnlPath)), "decisions-v2.jsonl"), e);
 }

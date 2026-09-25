@@ -1,0 +1,12 @@
+{
+  "fittedAt": "placeholder",
+  "trainWindows": "none",
+  "volScale": 1,
+  "wFairMid": [0, 0, 1],
+  "wFairMidJev": null,
+  "minEdge": 0.03,
+  "minSecondsToEnter": 30,
+  "maxSecondsToEnter": 240,
+  "dataSuspectVeto": 0.7,
+  "note": "placeholder = market mid (no edge); overwritten by npm run backtest"
+}

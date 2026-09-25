@@ -1,4 +1,4 @@
-import type { IsoTime, JudgeOpinion, Side, TradeAction } from "./domain.js";
+import type { IsoTime, Side, TradeAction } from "./domain.js";
 import { nowIso } from "./domain.js";
 
 export type ActivityChannel =
@@ -76,133 +76,29 @@ export class TraceRing {
   }
 }
 
-/** Dry pit-trader / console cowboy one-liners. */
-export function voiceLine(
-  action: TradeAction,
-  _opinion: JudgeOpinion | null,
-  threshold: number,
-): string {
-  switch (action.kind) {
-    case "ENTER":
-      return `// ${action.why}`;
-    case "HOLD":
-      return `// ${action.why}`;
-    case "EXIT":
-      return `// ${action.why}`;
-    case "SWITCH":
-      return `// ${action.why}`;
-    case "ABSTAIN": {
-      const r = action.reason;
-      if (r.code === "LOW_CONFIDENCE") {
-        return `// NO ENTRY. Jev ${r.side} @ ${r.confidence.toFixed(3)} — need >${threshold.toFixed(2)}.`;
-      }
-      if (r.code === "NO_EDGE") {
-        return `// NO EDGE ${r.side}: P=${r.pWin.toFixed(3)} need ≥${r.need.toFixed(3)} (ask ${r.ask.toFixed(3)}).`;
-      }
-      if (r.code === "COOLDOWN") {
-        return `// COOLDOWN — ${r.detail}`;
-      }
-      if (r.code === "MAX_TRADES") {
-        return `// MAX TRADES — ${r.detail}`;
-      }
-      if (r.code === "AWAITING_WINDOW") {
-        return `// SCANNING… next 5m window.`;
-      }
-      if (r.code === "SETTLING") {
-        return `// WINDOW END. Counting chips.`;
-      }
-      if (r.code === "JUDGE_FAILED") {
-        return `// JEV LINK DOWN: ${r.message.slice(0, 60)}`;
-      }
-      if (r.code === "MARKET_UNAVAILABLE") {
-        return `// GAMMA SILENT: ${r.message.slice(0, 60)}`;
-      }
-      if (r.code === "STALE_INPUTS") {
-        return `// STALE FEED — ${r.detail.slice(0, 50)}.`;
-      }
-      if (r.code === "WORLD_INCOMPLETE") {
-        return `// MISSING NODES: ${r.missing.join("+")}.`;
-      }
-      return `// ABSTAIN. Watching the board.`;
-    }
-    default: {
-      const _e: never = action;
-      return String(_e);
-    }
+export function voiceLine(action: TradeAction): string {
+  if (action.kind !== "ABSTAIN") return `// ${action.why}`;
+  const r = action.reason;
+  switch (r.code) {
+    case "NO_EDGE":
+      return `// NO EDGE ${r.side}: p=${r.pFinal.toFixed(3)} need >${r.need.toFixed(3)} (ask ${r.ask.toFixed(3)} + fee + margin).`;
+    case "MARKET_UNAVAILABLE":
+      return `// MARKET: ${r.message.slice(0, 60)}`;
+    default:
+      return `// ${r.code}: ${r.detail.slice(0, 60)}`;
   }
 }
 
-export function summarizeAction(action: TradeAction): {
-  kind: string;
-  summary: string;
-  conf?: number;
-  side?: Side;
-} {
+export function summarizeAction(action: TradeAction): { kind: string; summary: string; conf?: number; side?: Side } {
   switch (action.kind) {
     case "ENTER":
-      return {
-        kind: "ENTER",
-        summary: action.why.slice(0, 72),
-        conf: action.confidence,
-        side: action.side,
-      };
+      return { kind: "ENTER", summary: action.why.slice(0, 72), conf: action.pFinal, side: action.side };
     case "HOLD":
-      return {
-        kind: "HOLD",
-        summary: action.why.slice(0, 72),
-        conf: action.confidence,
-        side: action.side,
-      };
-    case "EXIT":
-      return {
-        kind: "EXIT",
-        summary: action.why.slice(0, 72),
-        side: action.side,
-      };
-    case "SWITCH":
-      return {
-        kind: "SWITCH",
-        summary: action.why.slice(0, 72),
-        conf: action.confidence,
-        side: action.to,
-      };
+      return { kind: "HOLD", summary: action.why.slice(0, 72), side: action.side };
     case "ABSTAIN": {
       const r = action.reason;
-      if (r.code === "LOW_CONFIDENCE") {
-        return {
-          kind: "ABSTAIN",
-          summary: `wait ${r.side} ${r.confidence.toFixed(3)}`,
-          conf: r.confidence,
-          side: r.side,
-        };
-      }
-      if (r.code === "NO_EDGE") {
-        return {
-          kind: "ABSTAIN",
-          summary: `no_edge ${r.side} P=${r.pWin.toFixed(2)} ask=${r.ask.toFixed(2)}`,
-          side: r.side,
-        };
-      }
-      if (r.code === "COOLDOWN" || r.code === "MAX_TRADES") {
-        return { kind: "ABSTAIN", summary: r.detail.slice(0, 56) };
-      }
+      if (r.code === "NO_EDGE") return { kind: "ABSTAIN", summary: `no_edge ${r.side} p=${r.pFinal.toFixed(2)} ask=${r.ask.toFixed(2)}`, conf: r.pFinal, side: r.side };
       return { kind: "ABSTAIN", summary: r.code.toLowerCase() };
     }
-    default: {
-      const _e: never = action;
-      return { kind: "?", summary: String(_e) };
-    }
   }
-}
-
-export function confBar(conf: number, threshold: number, width = 24): string {
-  const filled = Math.max(0, Math.min(width, Math.round(conf * width)));
-  const gate = Math.max(0, Math.min(width - 1, Math.round(threshold * width)));
-  let out = "";
-  for (let i = 0; i < width; i++) {
-    if (i === gate) out += "║";
-    else if (i < filled) out += "█";
-    else out += "░";
-  }
-  return out;
 }

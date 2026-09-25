@@ -21,16 +21,14 @@ const UP_TRAIL_CAP = 64;
 export type AppProps = {
   subscribe: (emit: (snap: TickSnapshot) => void) => { stop: () => void };
   liveTrading: boolean;
-  threshold: number;
-  betUsd: number;
+  minEdge: number;
   tickMs: number;
 };
 
 export function App({
   subscribe,
   liveTrading,
-  threshold,
-  betUsd: _betUsd,
+  minEdge,
   tickMs,
 }: AppProps): React.ReactElement {
   const { exit } = useApp();
@@ -84,7 +82,7 @@ export function App({
           </Text>
         ))}
         <Text color="gray">{jevSplashLine("0.1.0")}</Text>
-        <Text color="green">linking gamma + binance + jev…</Text>
+        <Text color="green">linking gamma + chainlink (RTDS) + jev…</Text>
         <Text color="green" dimColor>
           q quit
         </Text>
@@ -93,7 +91,7 @@ export function App({
   }
 
   const connected =
-    snap.health.market.ok && snap.health.spot.ok;
+    snap.health.market.ok && snap.health.feed.ok;
 
   return (
     <Box flexDirection="column" paddingX={1} gap={0}>
@@ -103,7 +101,7 @@ export function App({
       <ChartAndDepth snap={snap} upTrail={upTrail} />
       <StatsRow snap={snap} />
       <Box>
-        <DecisionPanel snap={snap} threshold={threshold} />
+        <DecisionPanel snap={snap} minEdge={minEdge} />
         <Box flexDirection="column">
           <PositionPanel snap={snap} />
           <StatusPanel

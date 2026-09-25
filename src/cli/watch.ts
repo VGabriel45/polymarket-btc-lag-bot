@@ -5,31 +5,34 @@ import { loadDotEnv } from "../loadEnv.js";
 import { WindowSession } from "../session.js";
 import { App } from "../tui/App.js";
 import { parseCliFlags } from "./flags.js";
+import { headlessLine, runLoop } from "./run.js";
 
 async function main(): Promise<void> {
   loadDotEnv();
   const flags = parseCliFlags(process.argv.slice(2));
-  const cfg = loadConfig(process.env, {
-    stubJudge: flags.stubJudge,
-    fixedSpot: flags.fixedSpot,
-    stubConfidence: flags.stubConfidence,
-    stubSide: flags.stubSide,
-  });
+  const cfg = loadConfig(process.env, { forceDry: flags.dryRun, noJev: flags.noJev });
+  console.error(`[jev-node] mode=${cfg.liveTrading ? "LIVE" : "dry-run"} jev=${cfg.judge ? "on" : "off"} bet=$${cfg.betUsd} minEdge=${cfg.minEdge} entry=${cfg.minSecondsToEnter}-${cfg.maxSecondsToEnter}s`);
+  const session = new WindowSession(cfg);
+  await session.init();
+  const shutdown = (loop: { stop: () => void }) => { loop.stop(); session.stop(); };
 
-  const session = await WindowSession.open(cfg);
-
+  if (flags.headless) {
+    const loop = runLoop(session, cfg.tickMs, (s) => console.log(headlessLine(s)));
+    for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => { shutdown(loop); process.exit(0); });
+    return;
+  }
+  let loop: { stop: () => void } | null = null;
   const { waitUntilExit } = render(
     React.createElement(App, {
-      subscribe: (emit) => session.run((snap) => emit(snap)),
+      subscribe: (emit) => (loop = runLoop(session, cfg.tickMs, emit)),
       liveTrading: cfg.liveTrading,
-      threshold: cfg.threshold,
-      betUsd: cfg.betUsd,
+      minEdge: cfg.minEdge,
       tickMs: cfg.tickMs,
     }),
   );
-
   await waitUntilExit();
-  await session.close();
+  if (loop) shutdown(loop);
+  process.exit(0);
 }
 
 main().catch((err) => {

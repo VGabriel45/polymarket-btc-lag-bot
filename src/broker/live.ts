@@ -16,10 +16,12 @@ import type {
   DomainMarket,
   IntendedOrder,
   IsoTime,
+  OrderExecutor,
   Position,
+  TokenId,
   TradeAction,
 } from "../domain.js";
-import { applyDry } from "./dry.js";
+import { positionFromFill } from "./dry.js";
 
 export type LiveBrokerOpts = {
   privateKey: string;
@@ -178,76 +180,37 @@ export class LiveBroker {
     );
   }
 
-  async apply(
-    position: Position,
-    action: TradeAction,
+  /** Conditional-token balance (shares) held for a token, used for startup/after-error reconciliation. */
+  async balanceOf(tokenId: TokenId): Promise<number | null> {
+    const client = await this.client();
+    const r = await client.getBalanceAllowance({ asset_type: AssetType.CONDITIONAL, token_id: tokenId });
+    const raw = Number((r as { balance?: string }).balance);
+    return Number.isFinite(raw) ? raw / 1e6 : null;
+  }
+
+  /**
+   * FOK BUY for an ENTER. Returns flat when not filled. Throws on transport/unknown errors so the
+   * session treats the window as attempted (no retry) and reconciles via balanceOf.
+   */
+  async buy(
+    action: Extract<TradeAction, { kind: "ENTER" }>,
     market: DomainMarket,
     at: IsoTime,
-  ): Promise<{ position: Position; orders: IntendedOrder[]; responses: OrderResponse[] }> {
-    const planned = applyDry(position, action, market, at);
-    if (planned.orders.length === 0) {
-      return { position, orders: [], responses: [] };
-    }
-
+  ): Promise<{ position: Position; orders: IntendedOrder[] }> {
     const client = await this.client();
-    const responses: OrderResponse[] = [];
-    const filled: IntendedOrder[] = [];
-
-    for (const order of planned.orders) {
-      try {
-        const resp = await this.postFok(client, order);
-        responses.push(resp);
-        if (orderFilled(resp)) {
-          const adj = withFillAmounts(order, resp);
-          filled.push(adj);
-          console.error(
-            `[live] FOK FILL ${adj.side} ${adj.outcome} @${adj.price.toFixed(4)} ×${adj.size} orderID=${resp.orderID} status=${resp.status}`,
-          );
-        } else {
-          console.error(
-            `[live] FOK NO FILL ${order.side} ${order.outcome} @${order.price} ×${order.size} status=${resp.status} err=${resp.errorMsg || ""}`,
-          );
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        console.error(
-          `[live] FOK KILLED/FAIL ${order.side} ${order.outcome} @${order.price} ×${order.size}: ${msg}`,
-        );
-      }
+    const resp = await this.postFok(client, action.order);
+    if (!orderFilled(resp)) {
+      console.error(`[live] FOK NO FILL ${action.order.outcome} @${action.order.price} x${action.order.size} status=${resp.status} err=${resp.errorMsg || ""}`);
+      return { position: { kind: "flat" }, orders: [] };
     }
-
-    if (filled.length === 0) {
-      return { position, orders: [], responses };
-    }
-
-    if (filled.length < planned.orders.length) {
-      console.error(
-        `[live] partial FOK set (${filled.length}/${planned.orders.length}) — keeping prior position`,
-      );
-      return { position, orders: [], responses };
-    }
-
-    // Rebuild action with fill-adjusted orders so position uses real size/price.
-    const filledAction = actionWithFills(action, filled);
-    const applied = applyDry(position, filledAction, market, at);
-    return { position: applied.position, orders: filled, responses };
+    const adj = withFillAmounts(action.order, resp);
+    console.error(`[live] FOK FILL BUY ${adj.outcome} @${adj.price.toFixed(4)} x${adj.size} orderID=${resp.orderID}`);
+    return { position: positionFromFill(action, market, at, adj), orders: [adj] };
   }
 }
 
-function actionWithFills(
-  action: TradeAction,
-  filled: IntendedOrder[],
-): TradeAction {
-  if (action.kind === "ENTER" && filled[0]) {
-    return { ...action, order: filled[0] };
-  }
-  if (action.kind === "EXIT" && filled[0]) {
-    return { ...action, order: filled[0] };
-  }
-  if (action.kind === "SWITCH" && filled.length >= 2) {
-    return { ...action, exit: filled[0]!, enter: filled[1]! };
-  }
-  return action;
+export function liveExecutor(broker: LiveBroker): OrderExecutor {
+  return { buy: (a, m, at) => broker.buy(a, m, at), balanceOf: (t) => broker.balanceOf(t) };
 }
 
 export function assertLiveConfigured(liveTrading: boolean, hasKey: boolean): void {

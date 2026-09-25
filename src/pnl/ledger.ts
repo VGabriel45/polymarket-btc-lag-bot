@@ -2,7 +2,8 @@ import { mkdir, appendFile, readFile, access } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import type { PnLRecord, PnLSummary } from "../domain.js";
 
-const DEFAULT_PATH = "data/pnl.jsonl";
+/** v2 ledger (fee-inclusive, resolution-settled); the old data/pnl.jsonl is left untouched. */
+const DEFAULT_PATH = "data/pnl-v2.jsonl";
 
 export function defaultPnLPath(): string {
   return resolve(DEFAULT_PATH);
@@ -52,41 +53,20 @@ export async function readSummary(
   };
 }
 
-/** Binary settle: winner shares ≈ $1, loser ≈ $0. Early exit uses exitPrice. */
-export function settlePnLUsd(args: {
-  positionSide: string | null;
-  winner: string | null;
-  entryPrice: number | null;
-  size: number;
-  exitPrice?: number | null;
-}): number {
-  if (args.positionSide == null || args.entryPrice == null || args.size <= 0) {
-    return 0;
-  }
-  if (args.exitPrice != null) {
-    return args.size * (args.exitPrice - args.entryPrice);
-  }
-  if (args.winner == null) return 0;
-  const settlePrice = args.positionSide === args.winner ? 1 : 0;
-  return args.size * (settlePrice - args.entryPrice);
+/** Realized PnL at resolution: winning shares pay $1, losing $0; entry cost and the taker fee are subtracted. */
+export function settlementPnlUsd(pos: { side: string; size: number; entryPrice: number; feeUsd: number }, winner: string): number {
+  const payout = pos.side === winner ? 1 : 0;
+  return pos.size * (payout - pos.entryPrice) - pos.feeUsd;
 }
 
-/** Mark open shares to best bid (fallback mid). */
+/** Mark an unresolved position to best bid (fallback mid), net of the fee already paid. */
 export function markUnrealizedUsd(
-  position: { kind: "flat" } | { kind: "open"; side: string; size: number; entryPrice: number },
-  market: {
-    bySide: Record<
-      string,
-      { bestBid: number | null; mid: number }
-    >;
-  } | null,
+  position: { kind: "flat" } | { kind: "open"; side: string; size: number; entryPrice: number; feeUsd: number },
+  market: { bySide: Record<string, { bestBid: number | null; mid: number }> } | null,
 ): number | null {
   if (position.kind !== "open" || !market) return null;
   const q = market.bySide[position.side];
   if (!q) return null;
-  const mark =
-    q.bestBid != null && Math.abs(q.bestBid - q.mid) <= 0.25
-      ? q.bestBid
-      : q.mid;
-  return position.size * (mark - position.entryPrice);
+  const mark = q.bestBid != null && Math.abs(q.bestBid - q.mid) <= 0.25 ? q.bestBid : q.mid;
+  return position.size * (mark - position.entryPrice) - position.feeUsd;
 }

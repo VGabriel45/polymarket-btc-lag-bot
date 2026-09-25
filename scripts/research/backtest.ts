@@ -3,7 +3,7 @@
  *
  *   LIVE_TRADING=false npx tsx scripts/research/backtest.ts [--split 2026-09-21T00:00Z] [--no-jev] [--slip 0.005]
  *
- * Decision points: each CLOB prices-history sample inside a window (about one per minute).
+ * Decision points: every 30s (tau 285..15) with the executable book rebuilt from public taker prints.
  * Train = windows before --split (all tuning), Test = windows at/after --split (reported).
  * Outputs data/research/report.md and data/research/results.json.
  */
@@ -13,7 +13,7 @@ import { buildJevState } from "../../src/edge/state.js";
 import { takerFeePerShare } from "../../src/edge/settle.js";
 import { fitLogistic, logit, predictLogistic } from "../../src/edge/calibrator.js";
 import { JEV_QUESTIONS, parseJevAnswers, type JevFeatures } from "../../src/adapters/jev/questions.js";
-import { chainlinkProxy, loadWindows, stateInputsAt, bookFromMid, type HistWindow } from "./reconstruct.js";
+import { bookAt, chainlinkProxy, loadWindows, stateInputsAt, type Book, type HistWindow } from "./reconstruct.js";
 import { baselineFacts } from "./baseline-facts.js";
 import { SIDE_Q, STANCE_Q } from "./baseline/typesafe.js";
 import { planTrade } from "./baseline/policy.js";
@@ -31,13 +31,18 @@ const TRAIN_JEV_EVERY = Number(opt("--train-jev-every", "2"));
 const FEE = 0.07;
 
 type Pt = {
-  start: number; t: number; tau: number; test: boolean; y: number; mid: number;
+  start: number; t: number; tau: number; test: boolean; y: number; mid: number; book: Book;
   fair: number; z: number; sigBp: number; jev?: JevFeatures; state?: Record<string, unknown>;
 };
 
 const iso = (s: number) => new Date(s * 1000).toISOString() as IsoTime;
 const clamp = (p: number) => Math.min(0.999, Math.max(0.001, p));
-const pointsOf = (w: HistWindow) => w.upPrices.filter(([t]) => t >= w.start + 5 && t <= w.start + 290);
+/** Decision times every 30s (tau = 285, 255, ..., 15) where both sides have a recent print. */
+const DECISION_TAUS = Array.from({ length: 10 }, (_, i) => 285 - 30 * i);
+const pointsOf = (w: HistWindow): Array<[number, Book]> =>
+  DECISION_TAUS.map((tau) => w.start + 300 - tau)
+    .map((t) => [t, bookAt(w, t)] as [number, Book | null])
+    .filter((x): x is [number, Book] => x[1] != null);
 
 function brier(p: number[], y: number[]) { return p.reduce((s, x, i) => s + (x - y[i]!) ** 2, 0) / p.length; }
 function logloss(p: number[], y: number[]) {
@@ -71,10 +76,10 @@ function buildPoints(ws: HistWindow[], volScale: number, isTest: boolean, keepSt
   const out: Pt[] = [];
   for (const w of ws) {
     const cl = chainlinkProxy(w);
-    for (const [t, p] of pointsOf(w)) {
-      const b = buildJevState(stateInputsAt(w, cl, t, p, volScale));
+    for (const [t, bk] of pointsOf(w)) {
+      const b = buildJevState(stateInputsAt(w, cl, t, bk, volScale));
       out.push({
-        start: w.start, t, tau: b.secondsLeft, test: isTest, y: w.gammaWinner === "UP" ? 1 : 0, mid: p,
+        start: w.start, t, tau: b.secondsLeft, test: isTest, y: w.gammaWinner === "UP" ? 1 : 0, mid: bk.mid, book: bk,
         fair: b.est.pUp, z: b.est.z, sigBp: Number((b.state.volatility as { sigma_bp_per_sqrt_sec: number }).sigma_bp_per_sqrt_sec),
         state: keepState ? b.state : undefined,
       });
@@ -148,7 +153,7 @@ function simulate(pts: Pt[], src: Src, margin: number, tauMin: number, tauMax: n
       if (p.tau < tauMin || p.tau > tauMax) continue;
       const pu = src.p(p);
       if (pu == null) continue;
-      const bk = bookFromMid(p.mid);
+      const bk = p.book;
       const cands = [
         { side: "UP" as const, pw: pu, ask: bk.upAsk + slip, win: p.y === 1 },
         { side: "DOWN" as const, pw: 1 - pu, ask: bk.downAsk + slip, win: p.y === 0 },
@@ -163,12 +168,12 @@ function simulate(pts: Pt[], src: Src, margin: number, tauMin: number, tauMax: n
       let payout = c.win ? shares : 0;
       let exitFee = 0;
       let exitMode = "resolution";
-      if (scalp && ps[i + 1]) {
-        const nb = bookFromMid(ps[i + 1]!.mid);
+      if (scalp && ps[i + 1] && ps[i + 1]!.t - p.t <= 90) {
+        const nb = ps[i + 1]!.book;
         const bid = Math.max(0.01, (c.side === "UP" ? nb.upBid : nb.downBid) - slip);
         payout = shares * bid;
         exitFee = shares * takerFeePerShare(bid, FEE);
-        exitMode = "next-sample";
+        exitMode = "next-decision (~30s)";
       }
       trades.push({ start: p.start, tau: p.tau, side: c.side, ask: c.ask, win: payout - 1 - entryFee - exitFee > 0, pnlPerUsd: payout - 1 - entryFee - exitFee, z: p.z, exitMode });
       break;
@@ -183,7 +188,7 @@ function summarize(tr: Trade[]) {
   return { n: tr.length, winRate: tr.length ? k / tr.length : NaN, winLo: lo, winHi: hi, pnlPerUsd: ci.mean, pnlLo: ci.lo, pnlHi: ci.hi, totalUsd: tr.reduce((s, t) => s + t.pnlPerUsd, 0) };
 }
 const MARGINS = [0, 0.01, 0.02, 0.03, 0.05, 0.08];
-const TAUS: Array<[number, number]> = [[5, 290], [30, 290], [60, 290], [5, 120], [120, 290], [5, 60]];
+const TAUS: Array<[number, number]> = [[15, 285], [45, 285], [75, 285], [15, 135], [135, 285], [15, 75]];
 function tune(src: Src, scalp = false) {
   let best = { margin: 0.02, tau: [5, 290] as [number, number], score: -Infinity };
   for (const m of MARGINS) for (const tr of TAUS) {
@@ -211,9 +216,10 @@ async function runBaseline(ws: HistWindow[]): Promise<{ trades: BaseTrade[]; poi
     let entry: { ask: number; shares: number; tau: number; side: "UP" | "DOWN"; jevP: number; fair: number } | null = null;
     let enters = 0, lastTradeAt: number | null = null;
     const y = w.gammaWinner === "UP" ? 1 : 0;
-    for (const [t, p] of pts) {
+    for (const [t, bk] of pts) {
       const tau = w.start + 300 - t;
-      const { facts, market } = baselineFacts(w, cl, t, p);
+      const p = bk.mid;
+      const { facts, market } = baselineFacts(w, cl, t, bk);
       let opinion: JudgeOpinion;
       if (pos.kind === "flat") {
         if (tau < 45) continue; // owner gate refuses entries under 45s regardless of Jev
@@ -263,7 +269,7 @@ const L: string[] = [];
 const results: Record<string, unknown> = { split: new Date(SPLIT * 1000).toISOString(), slip: SLIP, volScale: bestK, windows: { train: train.length, test: test.length } };
 L.push(`# Backtest report (generated ${new Date().toISOString()})`, "");
 L.push(`Windows: train ${train.length} (${iso(train[0]!.start)} .. ${iso(train[train.length - 1]!.start)}), test ${test.length} (${test.length ? iso(test[0]!.start) : "-"} .. ${test.length ? iso(test[test.length - 1]!.start) : "-"}).`);
-L.push(`Decision points: train ${trainPts.length}, test ${testPts.length}. Taker fee 0.07·p(1−p) per share; entry at mid + 0.005 half-spread + ${SLIP} slippage. volScale ${bestK} (fit on train).`, "");
+L.push(`Decision points: train ${trainPts.length}, test ${testPts.length}. Taker fee 0.07·p(1−p) per share; entry at the print-derived ask + ${SLIP} slippage. volScale ${bestK} (fit on train).`, "");
 
 L.push("## Calibration on TEST decision points", "", "| source | n | Brier | log-loss |", "|---|---|---|---|");
 const calib: Record<string, unknown> = {};
@@ -318,7 +324,7 @@ for (const s of SOURCES) {
     const t = tune(s, scalp);
     const tr = simulate(testPts, s, t.margin, t.tau[0], t.tau[1], scalp);
     const m = summarize(tr);
-    const name = s.name + (scalp ? " — SCALP (exit next sample ~60s, 2 fees)" : "");
+    const name = s.name + (scalp ? " — SCALP (exit at next decision ~30s, 2 fees)" : "");
     bySrcTrades[name] = tr;
     trading[name] = { ...m, margin: t.margin, tau: t.tau };
     tuned[name] = { src: s, scalp, t };
@@ -355,7 +361,7 @@ const bScalp = bs((t) => t.pScalp), bHold = bs((t) => t.pHold);
 results.baseline = { windows: Math.ceil(test.length / BASELINE_EVERY), scalp: bScalp, hold: bHold };
 L.push("", `## Baseline (owner's facts + owner's Jev prompt + owner's gate/exits), TEST every ${BASELINE_EVERY}rd window (${Math.ceil(test.length / BASELINE_EVERY)} windows)`, "",
   "| variant | trades | win rate [95% CI] | PnL per $1 [95% CI] | total $ |", "|---|---|---|---|---|",
-  `| owner exits (TP / cut / 90s / 45s) on ~1-min marks | ${bScalp.n} | ${f3(bScalp.winRate)} [${f3(bScalp.winLo)}, ${f3(bScalp.winHi)}] | ${f4(bScalp.pnlPerUsd)} [${f4(bScalp.pnlLo)}, ${f4(bScalp.pnlHi)}] | ${bScalp.totalUsd.toFixed(2)} |`,
+  `| owner exits (TP / cut / 90s / 45s) checked every 30s | ${bScalp.n} | ${f3(bScalp.winRate)} [${f3(bScalp.winLo)}, ${f3(bScalp.winHi)}] | ${f4(bScalp.pnlPerUsd)} [${f4(bScalp.pnlLo)}, ${f4(bScalp.pnlHi)}] | ${bScalp.totalUsd.toFixed(2)} |`,
   `| same entries held to resolution | ${bHold.n} | ${f3(bHold.winRate)} [${f3(bHold.winLo)}, ${f3(bHold.winHi)}] | ${f4(bHold.pnlPerUsd)} [${f4(bHold.pnlLo)}, ${f4(bHold.pnlHi)}] | ${bHold.totalUsd.toFixed(2)} |`);
 if (base.points.length) {
   const p = base.points;

@@ -26,5 +26,8 @@
       "spread": 0.02,
       "lastTrade": 0.46
     }
-  }
+  },
+  "feeRate": 0.07,
+  "priceToBeat": null,
+  "finalPrice": null
 }

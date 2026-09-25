@@ -32,76 +32,23 @@ function utcNow(): string {
   return new Date().toISOString().slice(11, 19) + " UTC";
 }
 
-function actionTitle(action: TradeAction): {
-  color: string;
-  hero: string;
-  sub: string;
-} {
+function actionTitle(action: TradeAction): { color: string; hero: string; sub: string } {
   switch (action.kind) {
     case "ENTER":
-      return { color: GB, hero: `BUY ${action.side}`, sub: "ENTER" };
+      return { color: GB, hero: `BUY ${action.side}`, sub: "ENTER (hold to resolution)" };
     case "HOLD":
-      return { color: GB, hero: `HOLD ${action.side}`, sub: "SCALP" };
-    case "EXIT":
-      return {
-        color: action.reason === "take_profit" || action.reason === "odds_bank" ? GB : Y,
-        hero:
-          action.reason === "odds_bank"
-            ? `BANK ${action.side}`
-            : action.reason === "take_profit"
-              ? `TP ${action.side}`
-              : action.reason === "adverse"
-                ? `CUT ${action.side}`
-                : `SELL ${action.side}`,
-        sub: action.reason,
-      };
-    case "SWITCH":
-      return { color: Y, hero: `FLIP ${action.to}`, sub: `${action.from}->${action.to}` };
+      return { color: GB, hero: `HOLD ${action.side}`, sub: "AWAITING RESOLUTION" };
     case "ABSTAIN":
-      return { color: Y, hero: "WAIT", sub: "NO TRADE" };
-    default: {
-      const _e: never = action;
-      return { color: G, hero: "???", sub: String(_e) };
-    }
+      return { color: Y, hero: "WAIT", sub: action.reason.code };
   }
 }
 
-function actionWhy(action: TradeAction, threshold: number): string {
-  if (action.kind === "ABSTAIN") {
-    const r = action.reason;
-    if (r.code === "LOW_CONFIDENCE") {
-      return `Jev says: ${r.side} but confidence ${r.confidence.toFixed(3)} <= ${threshold.toFixed(2)} gate - no entry.`;
-    }
-    if (r.code === "NO_EDGE") {
-      return `NO EDGE ${r.side}: P=${r.pWin.toFixed(3)} vs ask ${r.ask.toFixed(3)} (need >=${r.need.toFixed(3)})`;
-    }
-    if (r.code === "TOO_LATE") return r.detail;
-    if (r.code === "COOLDOWN") return r.detail;
-    if (r.code === "MAX_TRADES") return r.detail;
-    if (r.code === "AWAITING_WINDOW") return r.detail;
-    if (r.code === "SETTLING") return r.detail;
-    if (r.code === "JUDGE_FAILED") return r.message;
-    if (r.code === "MARKET_UNAVAILABLE") return r.message;
-    if (r.code === "STALE_INPUTS") return r.detail;
-    if (r.code === "WORLD_INCOMPLETE") return `missing ${r.missing.join(",")}`;
-    return "abstain";
-  }
-  return action.why;
-}
-
-function jevConf(snap: TickSnapshot): number | null {
-  if (snap.opinion) return snap.opinion.confidence;
-  if (
-    snap.action.kind === "ABSTAIN" &&
-    snap.action.reason.code === "LOW_CONFIDENCE"
-  ) {
-    return snap.action.reason.confidence;
-  }
-  if (snap.action.kind === "HOLD" || snap.action.kind === "ENTER") {
-    return snap.action.confidence;
-  }
-  if (snap.action.kind === "SWITCH") return snap.action.confidence;
-  return null;
+function actionWhy(action: TradeAction): string {
+  if (action.kind !== "ABSTAIN") return action.why;
+  const r = action.reason;
+  if (r.code === "NO_EDGE") return `NO EDGE ${r.side}: p_final=${r.pFinal.toFixed(3)} vs need ${r.need.toFixed(3)} (ask+fee+margin)`;
+  if (r.code === "MARKET_UNAVAILABLE") return r.message;
+  return r.detail;
 }
 
 function healthLabel(h: { ok: boolean }): {
@@ -207,9 +154,7 @@ export function MarketHeader({ snap }: { snap: TickSnapshot }): React.ReactEleme
   const m = snap.market;
   const rem = formatMmSs(snap.secondsRemaining);
   const vol = m ? formatUsdCompact(m.volume24hUsd) : "—";
-  const chg = snap.btc
-    ? `${snap.btc.change24hPct >= 0 ? "+" : ""}${snap.btc.change24hPct.toFixed(2)}%`
-    : "—";
+  const b = snap.btc;
   const ends =
     m?.question?.match(/\d{1,2}:\d{2}/)?.[0] ??
     (snap.secondsRemaining != null ? `${rem} left` : "—");
@@ -242,42 +187,16 @@ export function MarketHeader({ snap }: { snap: TickSnapshot }): React.ReactEleme
         </Text>
         <Text color={G}>
           24H Vol {vol}
-          {"  "}·{"  "}
-          BTC 24h{" "}
-          <Text color={snap.btc && snap.btc.change24hPct >= 0 ? GB : RB} bold>
-            {chg}
-          </Text>
-          {snap.btc
-            ? `  ·  vs open ${snap.btc.moveVsWindowOpenPct >= 0 ? "+" : ""}${snap.btc.moveVsWindowOpenPct.toFixed(3)}%`
-            : ""}
-          {snap.factsPreview?.settlement.twap60 != null
-            ? `  ·  TWAP60 ${snap.factsPreview.settlement.twap60.toFixed(0)}`
-            : ""}
+          {b?.spot != null ? `  ·  CL ${b.spot.toFixed(0)}` : ""}
+          {b?.twap60 != null ? `  ·  TWAP60 ${b.twap60.toFixed(0)}` : ""}
+          {b?.priceToBeat != null ? `  ·  beat ${b.priceToBeat.toFixed(0)}` : "  ·  beat ?"}
         </Text>
       </Box>
-      {snap.factsPreview?.helpers ? (
+      {snap.fairPUp != null ? (
         <Text color={Y} dimColor>
-          tape: {snap.factsPreview.tape.leadQuality}{" "}
-          {snap.factsPreview.tape.leadInSigma?.toFixed(2) ?? "?"}σ
-          {snap.factsPreview.tape.oneSigmaUsd != null
-            ? ` ±$${snap.factsPreview.tape.oneSigmaUsd}`
-            : ""}
-          {snap.factsPreview.tape.projectedSide
-            ? ` · proj ${snap.factsPreview.tape.projectedSide}`
-            : ""}
-          {snap.factsPreview.tape.printAgreesWithSpot === false
-            ? " ≠ print"
-            : ""}
-          {snap.factsPreview.tape.spotLeadBps != null
-            ? ` · spotLead ${snap.factsPreview.tape.spotLeadBps >= 0 ? "+" : ""}${snap.factsPreview.tape.spotLeadBps.toFixed(1)}bps`
-            : ""}
-          {snap.factsPreview.tape.straddledBeat ? " · straddle" : ""}
-          {" · "}fairP(UP)=
-          {snap.factsPreview.helpers.fairPUp?.toFixed(3) ?? "?"} ·{" "}
-          {snap.factsPreview.helpers.regime}
-          {snap.factsPreview.helpers.edgeUpVsAsk != null
-            ? ` · edgeUp=${(snap.factsPreview.helpers.edgeUpVsAsk * 100).toFixed(1)}pp`
-            : ""}
+          fair P(UP)={snap.fairPUp.toFixed(3)} · p_final={snap.pFinalUp?.toFixed(3) ?? "?"} · mid={m?.upMid.toFixed(3) ?? "?"}
+          {snap.jev ? ` · Jev up_wins=${snap.jev.upWins.toFixed(2)} suspect=${snap.jev.dataSuspect.toFixed(2)}` : " · Jev —"}
+          {b?.beatSource ? ` · beat src=${b.beatSource}` : ""}
         </Text>
       ) : null}
       {m ? (
@@ -401,10 +320,6 @@ export function StatsRow({ snap }: { snap: TickSnapshot }): React.ReactElement {
     spr != null && up > 0 ? `${((spr / up) * 100).toFixed(1)}%` : "—";
   const rem = formatMmSs(snap.secondsRemaining);
   const cd = countdownBar(snap.secondsRemaining, WINDOW_SEC, 14);
-  const chg = snap.btc
-    ? `${snap.btc.change24hPct >= 0 ? "+" : ""}${snap.btc.change24hPct.toFixed(2)}%`
-    : "—";
-
   return (
     <Box width={100} gap={0}>
       <Cell label="UP PRICE" width={20}>
@@ -424,10 +339,7 @@ export function StatsRow({ snap }: { snap: TickSnapshot }): React.ReactElement {
       </Cell>
       <Cell label="24H VOLUME" width={20}>
         <Text color={G} bold>
-          {m ? formatUsdCompact(m.volume24hUsd) : "—"}{" "}
-          <Text color={snap.btc && snap.btc.change24hPct >= 0 ? GB : RB}>
-            {chg}
-          </Text>
+          {m ? formatUsdCompact(m.volume24hUsd) : "—"}
         </Text>
       </Cell>
       <Cell label="TIME LEFT" width={22}>
@@ -440,96 +352,47 @@ export function StatsRow({ snap }: { snap: TickSnapshot }): React.ReactElement {
   );
 }
 
-export function DecisionPanel({
-  snap,
-  threshold,
-}: {
-  snap: TickSnapshot;
-  threshold: number;
-}): React.ReactElement {
+export function DecisionPanel({ snap, minEdge }: { snap: TickSnapshot; minEdge: number }): React.ReactElement {
   const title = actionTitle(snap.action);
-  const why = actionWhy(snap.action, threshold);
-  const conf = jevConf(snap);
-  const o = snap.opinion;
-  const confVal = o?.confidence ?? conf;
-  const lean = o?.side;
-
+  const why = actionWhy(snap.action);
+  const p = snap.pFinalUp;
   return (
-    <Box
-      flexDirection="column"
-      borderStyle="double"
-      borderColor={title.color}
-      paddingX={1}
-      width={58}
-    >
+    <Box flexDirection="column" borderStyle="double" borderColor={title.color} paddingX={1} width={58}>
       <Text color={G} bold>
         TRADING DECISION{" "}
         <Text color={G} dimColor>
           TICK #{snap.tickId} · {hhmmss(snap.at)}
         </Text>
       </Text>
-      <Box marginY={0}>
-        <Big text={title.hero} color={title.color} />
-      </Box>
+      <Big text={title.hero} color={title.color} />
       <Text color={title.color} bold>
         {title.sub}
       </Text>
-
-      {confVal != null ? (
+      {p != null ? (
         <>
           <Text color={GB} bold>
-            CONFIDENCE {formatConfHero(confVal)}
-            {lean ? (
-              <Text color={lean === "UP" ? GB : RB}> (leans {lean})</Text>
-            ) : null}
+            p_final(UP) {formatConfHero(p)} <Text color={G}>(fair {snap.fairPUp?.toFixed(3)} · mid {snap.market?.upMid.toFixed(3)})</Text>
           </Text>
-          <Text color={GB} bold>
-            [{gateBar(confVal, threshold, 40)}]
-          </Text>
+          <Text color={GB}>[{gateBar(p, snap.market?.upMid ?? 0.5, 40)}]</Text>
           <Text color={G} dimColor>
-            {" ".repeat(Math.max(0, Math.round(threshold * 40) - 6))}gate:{" "}
-            {threshold.toFixed(2)}
+            gate: p_final - ask - fee &gt; {minEdge.toFixed(3)}
           </Text>
-          {o?.probs ? (
-            <Text color={G}>
-              P(UP) <Text color={GB} bold>{o.probs.UP.toFixed(3)}</Text>
-              {"  /  "}
-              P(DOWN) <Text color={RB} bold>{o.probs.DOWN.toFixed(3)}</Text>
-            </Text>
-          ) : null}
         </>
       ) : (
-        <Text color={G}>no Jev read this tick</Text>
+        <Text color={G}>no probability this tick</Text>
       )}
-
-      <Box
-        borderStyle="single"
-        borderColor={Y}
-        paddingX={1}
-        marginTop={1}
-        flexDirection="column"
-      >
+      <Box borderStyle="single" borderColor={Y} paddingX={1} marginTop={1} flexDirection="column">
         <Text color={Y}>{why.slice(0, 72)}</Text>
       </Box>
     </Box>
   );
 }
 
-export function PositionPanel({
-  snap,
-}: {
-  snap: TickSnapshot;
-}): React.ReactElement {
+export function PositionPanel({ snap }: { snap: TickSnapshot }): React.ReactElement {
   const p = snap.position;
   const open = p.kind === "open";
   return (
-    <Box
-      flexDirection="column"
-      borderStyle="double"
-      borderColor={open ? GB : G}
-      paddingX={1}
-      width={42}
-    >
+    <Box flexDirection="column" borderStyle="double" borderColor={open ? GB : G} paddingX={1} width={42}>
       <Text color={G} bold>
         CURRENT POSITION
       </Text>
@@ -537,34 +400,26 @@ export function PositionPanel({
         <>
           <Big text={p.side} color={GB} />
           <Text color={GB} bold>
-            {p.side} ×{p.size} @ {p.entryPrice.toFixed(3)}
-          </Text>
-          <Text color={G}>
-            Entry {p.entryPrice.toFixed(3)}
-            {snap.factsPreview?.position.kind === "open"
-              ? ` · Mark ${snap.factsPreview.position.mark.toFixed(3)}`
-              : ""}
+            {p.side} x{p.size} @ {p.entryPrice.toFixed(3)} (fee ${p.feeUsd.toFixed(3)})
           </Text>
           <Text color={GB} bold>
-            Unrealized{" "}
-            {snap.unrealizedPnLUsd != null
-              ? `${snap.unrealizedPnLUsd >= 0 ? "+" : ""}$${snap.unrealizedPnLUsd.toFixed(2)}`
-              : "—"}
+            Mark{" "}
+            {snap.unrealizedPnLUsd != null ? `${snap.unrealizedPnLUsd >= 0 ? "+" : ""}$${snap.unrealizedPnLUsd.toFixed(2)}` : "—"}
           </Text>
         </>
       ) : (
         <>
           <Big text="FLAT" color={G} />
           <Text color={G} dimColor>
-            No open position
+            No position this window
           </Text>
-          <Text color={G}>Entry — · Size — · Unrealized —</Text>
         </>
       )}
+      <Text color={G}>Awaiting resolution: {snap.pending.length}</Text>
       <Text color={snap.cumulativePnLUsd >= 0 ? GB : RB} bold>
-        PnL (session): {snap.cumulativePnLUsd >= 0 ? "+" : ""}$
-        {snap.cumulativePnLUsd.toFixed(2)}
+        Settled PnL (after fees): {snap.cumulativePnLUsd >= 0 ? "+" : ""}${snap.cumulativePnLUsd.toFixed(2)}
       </Text>
+      {snap.riskHalt ? <Text color={R} bold>KILL SWITCH: {snap.riskHalt}</Text> : null}
     </Box>
   );
 }
@@ -579,7 +434,7 @@ export function StatusPanel({
   nextSec: number;
 }): React.ReactElement {
   const m = healthLabel(snap.health.market);
-  const s = healthLabel(snap.health.spot);
+  const s = healthLabel(snap.health.feed);
   return (
     <Box
       flexDirection="column"
@@ -604,13 +459,13 @@ export function StatusPanel({
         <Text color={m.color}>{m.label}</Text>
       </Text>
       <Text color={G}>
-        Spot/BTC{"     "}
+        Chainlink{"    "}
         <Text color={s.color}>{s.label}</Text>
       </Text>
       <Text color={G}>
         Jev Model{"    "}
-        <Text color={snap.opinion ? GB : Y}>
-          {snap.opinion ? "Ready" : "Idle"}
+        <Text color={snap.jev ? GB : Y}>
+          {snap.jev ? "Answered" : "Idle/fallback"}
         </Text>
       </Text>
       <Text color={G}>
@@ -711,18 +566,3 @@ export function Footer(): React.ReactElement {
   );
 }
 
-/** @deprecated aliases */
-export const HeaderBar = TopBar;
-export const MarketBoard = ChartAndDepth;
-export const DecisionBoard = DecisionPanel;
-export const DecisionLogPanel = DecisionsTable;
-export const ActivityLogPanel = EventLog;
-export const OrderLogPanel = Footer;
-export const ActionBanner = DecisionPanel;
-export const VoiceLine = () => null;
-export const StatusRow = () => null;
-export const FeedsRow = () => null;
-export const BrainRow = () => null;
-export const ActionPanel = DecisionPanel;
-export const IntentLogPanel = Footer;
-export const VerdictPanel = DecisionPanel;

@@ -1,74 +1,33 @@
-import type {
-  DomainMarket,
-  IntendedOrder,
-  IsoTime,
-  Position,
-  TradeAction,
-} from "../domain.js";
+import type { DomainMarket, IsoTime, OrderExecutor, Position, TradeAction } from "../domain.js";
+import { takerFeePerShare } from "../edge/settle.js";
 
-export type DryApplyResult = {
-  position: Position;
-  orders: IntendedOrder[];
-};
-
-/**
- * Simulate fills for a TradeAction. BUY at order.price (ask), SELL at order.price (bid).
- */
-export function applyDry(
-  position: Position,
-  action: TradeAction,
+/** Position for a filled BUY, with the taker fee from the market's feeSchedule. */
+export function positionFromFill(
+  action: Extract<TradeAction, { kind: "ENTER" }>,
   market: DomainMarket,
   at: IsoTime,
-): DryApplyResult {
-  switch (action.kind) {
-    case "ABSTAIN":
-    case "HOLD":
-      return { position, orders: [] };
-    case "ENTER": {
-      if (position.kind === "open") {
-        return { position, orders: [] };
-      }
-      const order = action.order;
-      return {
-        position: {
-          kind: "open",
-          side: action.side,
-          tokenId: order.tokenId,
-          size: order.size,
-          entryPrice: order.price,
-          openedAt: at,
-          slug: market.eventSlug,
-        },
-        orders: [order],
-      };
-    }
-    case "EXIT": {
-      if (position.kind !== "open") {
-        return { position: { kind: "flat" }, orders: [] };
-      }
-      return { position: { kind: "flat" }, orders: [action.order] };
-    }
-    case "SWITCH": {
-      if (position.kind !== "open") {
-        return { position, orders: [] };
-      }
-      const enter = action.enter;
-      return {
-        position: {
-          kind: "open",
-          side: action.to,
-          tokenId: enter.tokenId,
-          size: enter.size,
-          entryPrice: enter.price,
-          openedAt: at,
-          slug: market.eventSlug,
-        },
-        orders: [action.exit, enter],
-      };
-    }
-    default: {
-      const _exhaustive: never = action;
-      return _exhaustive;
-    }
-  }
+  fill: { price: number; size: number },
+): Position {
+  return {
+    kind: "open",
+    side: action.side,
+    tokenId: action.order.tokenId,
+    size: fill.size,
+    entryPrice: fill.price,
+    feeUsd: fill.size * takerFeePerShare(fill.price, market.feeRate ?? 0),
+    openedAt: at,
+    slug: market.eventSlug,
+  };
+}
+
+/** Paper executor: fills the whole order at the quoted ask plus optional slippage. Never touches the exchange. */
+export function dryExecutor(opts: { slippage?: number } = {}): OrderExecutor {
+  const slip = opts.slippage ?? 0;
+  return {
+    async buy(action, market, at) {
+      const price = Math.min(0.99, action.order.price + slip);
+      const order = { ...action.order, price };
+      return { position: positionFromFill(action, market, at, { price, size: order.size }), orders: [order] };
+    },
+  };
 }

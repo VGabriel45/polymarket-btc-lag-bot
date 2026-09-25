@@ -24,7 +24,33 @@ export type HistWindow = {
   config: string | null;
   upPrices: Array<[number, number]>;
   spot1s: number[];
+  /** Taker prints [ts, outcome 0=Up/1=Down, side 1=BUY/-1=SELL, price, size] (fetch-trades.ts). */
+  trades?: Array<[number, 0 | 1, 1 | -1, number, number]>;
 };
+
+/** Trade prints lead the public book snapshot by ~2s (checked against a live 2s book recorder). */
+export const PRINT_DELAY_SEC = 2;
+export const PRINT_LOOKBACK_SEC = 6;
+
+/**
+ * Executable top of book at decision time t, from taker prints in
+ * [t - PRINT_LOOKBACK_SEC, t - PRINT_DELAY_SEC]: a taker BUY of Up (or SELL of Down at q -> 1-q)
+ * shows the Up ask; a taker SELL of Up (or BUY of Down) shows the Up bid.
+ */
+export function bookAt(w: HistWindow, t: number): { upAsk: number; downAsk: number; upBid: number; downBid: number; mid: number } | null {
+  let upAsk: number | null = null;
+  let upBid: number | null = null;
+  for (const [ts, o, sd, p] of w.trades ?? []) {
+    if (ts > t - PRINT_DELAY_SEC) break;
+    if (ts < t - PRINT_LOOKBACK_SEC) continue;
+    if ((o === 0 && sd === 1) || (o === 1 && sd === -1)) upAsk = o === 0 ? p : 1 - p;
+    else upBid = o === 0 ? p : 1 - p;
+  }
+  if (upAsk == null || upBid == null) return null;
+  if (upBid > upAsk) [upAsk, upBid] = [upBid, upAsk];
+  const r = (x: number) => Math.round(x * 1000) / 1000;
+  return { upAsk: r(upAsk), upBid: r(upBid), downAsk: r(1 - upBid), downBid: r(1 - upAsk), mid: r((upAsk + upBid) / 2) };
+}
 
 export function loadWindows(dir = "data/history"): HistWindow[] {
   const byStart = new Map<number, HistWindow>();
@@ -36,6 +62,14 @@ export function loadWindows(dir = "data/history"): HistWindow[] {
       byStart.set(w.start, w);
     }
   }
+  for (const f of readdirSync(dir).filter((n) => /^trades.*\.jsonl$/.test(n))) {
+    for (const l of readFileSync(`${dir}/${f}`, "utf8").split("\n")) {
+      if (!l) continue;
+      const tr = JSON.parse(l) as { start: number; trades: HistWindow["trades"] };
+      const w = byStart.get(tr.start);
+      if (w) w.trades = tr.trades;
+    }
+  }
   return [...byStart.values()]
     .filter(
       (w) =>
@@ -45,7 +79,8 @@ export function loadWindows(dir = "data/history"): HistWindow[] {
         w.gammaWinner != null &&
         w.config === "btc-5m-twap-60" &&
         w.spot1s.length === PRE_SEC + 300 &&
-        w.spot1s.every(Number.isFinite),
+        w.spot1s.every(Number.isFinite) &&
+        (w.trades?.length ?? 0) > 0,
     )
     .sort((a, b) => a.start - b.start);
 }
@@ -72,7 +107,9 @@ export function bookFromMid(pUp: number) {
   };
 }
 
-export function stateInputsAt(w: HistWindow, cl: number[], t: number, pUp: number, volScale: number): StateInputs {
+export type Book = { upAsk: number; downAsk: number; upBid: number; downBid: number; mid: number };
+
+export function stateInputsAt(w: HistWindow, cl: number[], t: number, book: Book, volScale: number): StateInputs {
   return {
     slug: w.slug,
     windowStartSec: w.start,
@@ -83,7 +120,7 @@ export function stateInputsAt(w: HistWindow, cl: number[], t: number, pUp: numbe
     seriesStartSec: w.start - PRE_SEC,
     spotSource: "binance_plus_basis",
     spotAgeSec: 1,
-    book: bookFromMid(pUp),
+    book: { upBid: book.upBid, upAsk: book.upAsk, downBid: book.downBid, downAsk: book.downAsk },
     bookAgeSec: 0,
     volScale,
     feeRate: 0.07,

@@ -1,3 +1,4 @@
+import type { BeatSource } from "./beat.js";
 import {
   meanOver,
   settleProbUp,
@@ -29,7 +30,7 @@ export type StateInputs = {
   nowSec: number;
   /** TWAP60 at window start (the official price to beat). */
   beat: number;
-  beatSource: "gamma_price_to_beat" | "rtds_twap_at_start" | "reconstructed_from_spot";
+  beatSource: BeatSource | "reconstructed_from_spot";
   /** 1s settlement-source spot (oldest first) starting at seriesStartSec. */
   spot1s: readonly number[];
   seriesStartSec: number;

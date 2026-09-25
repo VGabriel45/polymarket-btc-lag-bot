@@ -1,4 +1,3 @@
-import { ClobClient } from "@polymarket/clob-client";
 import {
   asIsoTime,
   nowIso,
@@ -16,7 +15,6 @@ import {
 
 const GAMMA = "https://gamma-api.polymarket.com";
 const CLOB_HOST = "https://clob.polymarket.com";
-const CHAIN_ID = 137;
 
 async function resolveEvent(slug: string): Promise<GammaEventWire> {
   const data = await fetchJson(`${GAMMA}/events?slug=${encodeURIComponent(slug)}`);
@@ -40,30 +38,17 @@ function numField(v: unknown, key: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+const CLOB_TIMEOUT_MS = 4_000;
+
+/** One /book call per token (with a hard timeout); mid = (bid+ask)/2 of the real top of book. */
 async function clobQuotes(tokenId: string): Promise<ClobSideQuotes> {
-  const client = new ClobClient(CLOB_HOST, CHAIN_ID);
-  const [midR, spreadR, lastR, bookR] = await Promise.allSettled([
-    client.getMidpoint(tokenId),
-    client.getSpread(tokenId),
-    client.getLastTradePrice(tokenId),
-    client.getOrderBook(tokenId),
-  ]);
-
-  const mid =
-    midR.status === "fulfilled" ? numField(midR.value, "mid") : null;
-  const spread =
-    spreadR.status === "fulfilled" ? numField(spreadR.value, "spread") : null;
-  const lastTrade =
-    lastR.status === "fulfilled" ? numField(lastR.value, "price") : null;
-
-  let bestBid: number | null = null;
-  let bestAsk: number | null = null;
-  if (bookR.status === "fulfilled") {
-    const parsed = bestBidAskFromBook(bookR.value);
-    bestBid = parsed.bestBid;
-    bestAsk = parsed.bestAsk;
-  }
-
+  const book = await fetchJson(`${CLOB_HOST}/book?token_id=${encodeURIComponent(tokenId)}`, {
+    signal: AbortSignal.timeout(CLOB_TIMEOUT_MS),
+  });
+  const { bestBid, bestAsk } = bestBidAskFromBook(book);
+  const mid = bestBid != null && bestAsk != null ? (bestBid + bestAsk) / 2 : null;
+  const spread = bestBid != null && bestAsk != null ? bestAsk - bestBid : null;
+  const lastTrade = numField(book, "last_trade_price");
   return { mid, spread, lastTrade, bestBid, bestAsk };
 }
 
@@ -122,7 +107,7 @@ async function sampleForSlug(slug: string): Promise<Sample<DomainMarket>> {
   }
 
   const quotesByToken: Record<string, ClobSideQuotes> = {};
-  await Promise.all(
+  if (!market.closed) await Promise.all(
     tokenIds.map(async (tid) => {
       quotesByToken[tid] = await clobQuotes(tid);
     }),
@@ -141,8 +126,8 @@ export function liveMarketSource(opts: {
   slugOverride?: string;
 }): MarketSource {
   return {
-    async pullActiveBtcUpDown(): Promise<Sample<DomainMarket>> {
-      const slug = opts.slugOverride ?? activeBtcUpDownSlug();
+    async pullActiveBtcUpDown(nowMs: number): Promise<Sample<DomainMarket>> {
+      const slug = opts.slugOverride ?? activeBtcUpDownSlug(nowMs);
       return sampleForSlug(slug);
     },
     async pullBySlug(slug: string): Promise<Sample<DomainMarket>> {

@@ -7,10 +7,12 @@
     "node": ">=20"
   },
   "scripts": {
-    "watch": "tsx --env-file=.env src/cli/watch.ts",
-    "tick": "tsx --env-file=.env src/cli/once.ts",
-    "once": "tsx --env-file=.env src/cli/once.ts",
-    "smoke:policy": "tsx scripts/smoke-policy.ts",
+    "watch": "tsx src/cli/watch.ts",
+    "watch:dry": "tsx src/cli/watch.ts --dry-run",
+    "headless:dry": "tsx src/cli/watch.ts --dry-run --headless",
+    "once": "tsx src/cli/once.ts --dry-run",
+    "test": "tsx --test tests/*.test.ts",
+    "backtest": "tsx scripts/research/backtest.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
