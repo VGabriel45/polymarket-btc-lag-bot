@@ -1,16 +1,16 @@
 {
-  "fittedAt": "2026-10-14T07:46:07.283Z",
-  "trainWindows": "2026-09-16T00:00:00.000Z..2026-09-16T23:05:00.000Z (272)",
+  "fittedAt": "2026-10-14T11:19:58.008Z",
+  "trainWindows": "2026-09-16T00:00:00.000Z..2026-09-18T23:55:00.000Z (856)",
   "volScale": 1.2,
   "wFairMid": [
-    0.12798699123640137,
-    0.11840668001053858,
-    0.9042924969452816
+    0,
+    0.23176657685816926,
+    0.8022901062953727
   ],
   "wFairMidJev": null,
-  "minEdge": 0,
+  "minEdge": 0.04,
   "minSecondsToEnter": 15,
-  "maxSecondsToEnter": 285,
+  "maxSecondsToEnter": 90,
   "dataSuspectVeto": 0.7,
-  "note": "policy calibrated fair+mid picked on train PnL (16.71 USD); see data/research/report.md for held-out results"
+  "note": "fair+mid fit on Sep 16-18 with the intercept zeroed (no UP lean); gate 0.04, entries 90-15s left. Chosen on tape-sim tune days Sep 19-20, holdout Sep 21-23: +$216.89 on $4,195 staked, per-window 95% CI [-1.20, +1.79]; prior config -$1,156.86 on the same holdout."
 }
