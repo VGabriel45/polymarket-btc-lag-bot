@@ -8,7 +8,7 @@ const UP = "111", DOWN = "222";
 // Wire shapes as observed on the live market channel: bids worst-first, string prices, a snapshot array on subscribe.
 const snapshot = [
   {
-    asset_id: UP, market: "0xm", timestamp: "1791998326464", hash: "h",
+    event_type: "book", asset_id: UP, market: "0xm", timestamp: "1791998326464", hash: "h",
     bids: [{ price: "0.40", size: "10" }, { price: ".45", size: "20" }, { price: "0.47", size: "5" }],
     asks: [{ price: "0.55", size: "30" }, { price: "0.50", size: "8" }, { price: "0.52", size: "12" }],
   },

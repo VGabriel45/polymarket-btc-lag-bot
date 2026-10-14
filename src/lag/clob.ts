@@ -35,8 +35,7 @@ export function parseClob(raw: unknown): ClobEvent[] {
     const o = m as Record<string, unknown>;
     const assetId = typeof o.asset_id === "string" ? o.asset_id : "";
     const exMs = ms(o.timestamp);
-    // Snapshots on the initial subscribe arrive without event_type.
-    const type = o.event_type ?? (Array.isArray(o.bids) && Array.isArray(o.asks) ? "book" : undefined);
+    const type = o.event_type;
     if (type === "book" && assetId) out.push({ kind: "book", assetId, exMs, bids: levels(o.bids), asks: levels(o.asks) });
     else if (type === "price_change" && Array.isArray(o.price_changes)) {
       for (const c of o.price_changes as Record<string, unknown>[]) {
