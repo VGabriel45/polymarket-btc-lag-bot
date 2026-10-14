@@ -17,7 +17,9 @@
     "replay": "tsx scripts/decide/replay.ts",
     "score": "tsx scripts/decide/score.ts",
     "windows": "tsx scripts/paper/windows.ts",
-    "sim": "tsx scripts/sim/run.ts"
+    "sim": "tsx scripts/sim/run.ts",
+    "lag:paper": "tsx scripts/lag/run.ts",
+    "lag:report": "tsx scripts/lag/report.ts"
   },
   "dependencies": {
     "@ethersproject/wallet": "^5.8.0",

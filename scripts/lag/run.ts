@@ -1,0 +1,50 @@
+/**
+ * Live paper test of the Binance-lead ("lag") edge. Paper only: no order code, no wallet, no .env.
+ *
+ *   npm run lag:paper
+ *   LAG_THETA=0.2 LAG_LATENCY_MS=250 LAG_SLIPPAGE=0.02 LAG_STAKE_USD=100 LAG_MAX_PER_WINDOW=1 LAG_OUT=data/lag-paper
+ *   LAG_DURATION_SEC=1200   stop by itself after this many seconds (default: run until SIGINT)
+ */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { LagEngine } from "../../src/lag/engine.js";
+import { DEFAULT_CONFIG, type LagConfig } from "../../src/lag/signal.js";
+
+function envNum(name: string, dflt: number, ok: (x: number) => boolean): number {
+  const raw = process.env[name];
+  if (raw == null || raw === "") return dflt;
+  const x = Number(raw);
+  if (!Number.isFinite(x) || !ok(x)) throw new Error(`${name}=${raw} is out of range`);
+  return x;
+}
+
+const calibration = JSON.parse(readFileSync(new URL("../../src/edge/calibration.json", import.meta.url), "utf8")) as { volScale?: number };
+const cfg: LagConfig = {
+  ...DEFAULT_CONFIG,
+  theta: envNum("LAG_THETA", DEFAULT_CONFIG.theta, (x) => x > 0 && x < 1),
+  maxPerWindow: envNum("LAG_MAX_PER_WINDOW", DEFAULT_CONFIG.maxPerWindow, (x) => Number.isInteger(x) && x >= 1),
+  latencyMs: envNum("LAG_LATENCY_MS", DEFAULT_CONFIG.latencyMs, (x) => x >= 0 && x <= 10_000),
+  slippage: envNum("LAG_SLIPPAGE", DEFAULT_CONFIG.slippage, (x) => x >= 0 && x < 1),
+  stakeUsd: envNum("LAG_STAKE_USD", DEFAULT_CONFIG.stakeUsd, (x) => x > 0),
+  volScale: calibration.volScale ?? DEFAULT_CONFIG.volScale,
+};
+const out = resolve(process.env.LAG_OUT || "data/lag-paper");
+const durationSec = envNum("LAG_DURATION_SEC", 0, (x) => x >= 0);
+
+const log = (line: string) => console.log(line);
+log(`lag paper: out=${out} ${JSON.stringify(cfg)}${durationSec ? ` duration=${durationSec}s` : ""}`);
+const engine = new LagEngine(cfg, out, log);
+
+let stopping = false;
+async function shutdown(why: string): Promise<void> {
+  if (stopping) return;
+  stopping = true;
+  log(`stopping (${why}): ${JSON.stringify(engine.counts)}`);
+  await engine.stop();
+  process.exit(0);
+}
+process.on("SIGINT", () => void shutdown("SIGINT"));
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
+if (durationSec) setTimeout(() => void shutdown(`duration ${durationSec}s`), durationSec * 1000);
+
+await engine.start();
