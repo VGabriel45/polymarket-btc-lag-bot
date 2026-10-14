@@ -4,6 +4,7 @@
  *
  *   npm run windows                 # reads data/paper/
  *   npm run windows -- data/other   # another PNL_PATH directory
+ *   npm run windows -- data/other --offline   # outcomes from outcomes.json only, no Gamma calls
  *
  * Writes <dir>/windows.csv and <dir>/windows.jsonl; Gamma outcomes are cached in <dir>/outcomes.json.
  * Log lines from the single-position format (no plan / no lotId) are ignored.
@@ -36,19 +37,30 @@ type Trade = {
 type Outcome = { winner: Side | null; priceToBeat: number | null; finalPrice: number | null };
 
 const dir = resolve(process.argv[2] ?? "data/paper");
-const readJsonl = <T>(name: string): T[] => {
+const offline = process.argv.includes("--offline");
+/** Line by line from a Buffer: a long sim's decision log is larger than the longest string V8 allows. */
+const readJsonl = <T>(name: string, keep: (row: T) => T = (r) => r): T[] => {
   const p = `${dir}/${name}`;
   if (!existsSync(p)) return [];
-  return readFileSync(p, "utf8").split("\n").filter(Boolean).flatMap((l) => {
+  const buf = readFileSync(p);
+  const out: T[] = [];
+  for (let at = 0; at < buf.length; ) {
+    const nl = buf.indexOf(10, at);
+    const end = nl < 0 ? buf.length : nl;
     try {
-      return [JSON.parse(l) as T];
+      if (end > at) out.push(keep(JSON.parse(buf.toString("utf8", at, end)) as T));
     } catch {
-      return [];
+      // skip corrupt lines
     }
-  });
+    at = end + 1;
+  }
+  return out;
 };
 
-const decisions = readJsonl<Decision>("decisions-v2.jsonl").filter((d) => d.slug && d.plan);
+const decisions = readJsonl<Decision>("decisions-v2.jsonl", (d) => ({
+  at: d.at, slug: d.slug, secondsRemaining: d.secondsRemaining, beat: d.beat, beatSource: d.beatSource,
+  plan: d.plan && { reason: { code: d.plan.reason.code }, evBuy: d.plan.evBuy },
+})).filter((d) => d.slug && d.plan);
 const trades = readJsonl<Trade>("trades-v2.jsonl").filter((t) => t.lotId);
 if (!decisions.length) throw new Error(`no lot-model rows in ${dir}/decisions-v2.jsonl`);
 
@@ -58,6 +70,7 @@ const cache: Record<string, Outcome> = existsSync(cachePath) ? JSON.parse(readFi
 async function outcome(slug: string): Promise<Outcome> {
   if (cache[slug]?.winner) return cache[slug]!;
   const none = { winner: null, priceToBeat: null, finalPrice: null };
+  if (offline) return none;
   try {
     const r = await fetch(`https://gamma-api.polymarket.com/events?slug=${slug}`);
     const e = ((await r.json()) as any[])[0];

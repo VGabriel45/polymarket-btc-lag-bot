@@ -16,7 +16,8 @@
     "typecheck": "tsc --noEmit",
     "replay": "tsx scripts/decide/replay.ts",
     "score": "tsx scripts/decide/score.ts",
-    "windows": "tsx scripts/paper/windows.ts"
+    "windows": "tsx scripts/paper/windows.ts",
+    "sim": "tsx scripts/sim/run.ts"
   },
   "dependencies": {
     "@ethersproject/wallet": "^5.8.0",
