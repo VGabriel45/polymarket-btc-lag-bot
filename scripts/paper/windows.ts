@@ -1,11 +1,12 @@
 /**
- * One row per 5m window the bot saw, built from its own logs plus the Gamma outcome:
- * what it decided (and why it skipped), what it bought, how the window resolved, and the PnL.
+ * One row per 5m window the bot saw, built from its own logs plus the Gamma outcome: why it skipped, how many
+ * lots it opened, sold early and held to settlement, and the PnL split between early closes and settlement.
  *
  *   npm run windows                 # reads data/paper/
  *   npm run windows -- data/other   # another PNL_PATH directory
  *
  * Writes <dir>/windows.csv and <dir>/windows.jsonl; Gamma outcomes are cached in <dir>/outcomes.json.
+ * Log lines from the single-position format (no plan / no lotId) are ignored.
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -15,24 +16,22 @@ type Decision = {
   at: string;
   slug: string | null;
   secondsRemaining: number | null;
-  action: { kind: string; side?: Side; evPerShare?: number; reason?: { code: string; side?: Side; pFinal?: number; need?: number } };
-  fairPUp: number | null;
-  midUp: number | null;
-  pFinalUp: number | null;
+  plan: { reason: { code: string }; evBuy: Record<Side, number | null> | null };
   beat: number | null;
   beatSource: string | null;
 };
 type Trade = {
-  kind: "entry" | "settle";
+  kind: "entry" | "exit" | "settle";
   at: string;
+  lotId: string;
   slug: string;
   side: Side;
-  size: number;
-  entryPrice: number;
+  shares: number;
+  price: number;
   feeUsd: number;
-  winner?: Side;
   pnlUsd?: number;
-  context?: { fairPUp: number; midUp: number; pFinalUp: number; state?: { market?: { secs_remaining?: number } } };
+  winner?: Side;
+  context: { fairPUp: number; midUp: number; pFinalUp: number; ev: number; state?: { market?: { secs_remaining?: number } } } | null;
 };
 type Outcome = { winner: Side | null; priceToBeat: number | null; finalPrice: number | null };
 
@@ -49,9 +48,9 @@ const readJsonl = <T>(name: string): T[] => {
   });
 };
 
-const decisions = readJsonl<Decision>("decisions-v2.jsonl").filter((d) => d.slug);
-const trades = readJsonl<Trade>("trades-v2.jsonl");
-if (!decisions.length) throw new Error(`no decisions-v2.jsonl in ${dir}`);
+const decisions = readJsonl<Decision>("decisions-v2.jsonl").filter((d) => d.slug && d.plan);
+const trades = readJsonl<Trade>("trades-v2.jsonl").filter((t) => t.lotId);
+if (!decisions.length) throw new Error(`no lot-model rows in ${dir}/decisions-v2.jsonl`);
 
 const cachePath = `${dir}/outcomes.json`;
 const cache: Record<string, Outcome> = existsSync(cachePath) ? JSON.parse(readFileSync(cachePath, "utf8")) : {};
@@ -78,6 +77,8 @@ async function outcome(slug: string): Promise<Outcome> {
 
 const bySlug = new Map<string, Decision[]>();
 for (const d of decisions) bySlug.set(d.slug!, [...(bySlug.get(d.slug!) ?? []), d]);
+const sum = (ts: Trade[], f: (t: Trade) => number) => ts.reduce((s, t) => s + f(t), 0);
+const r4 = (v: number) => +v.toFixed(4);
 
 const nowSec = Date.now() / 1000;
 const rows: Record<string, unknown>[] = [];
@@ -85,24 +86,30 @@ for (const [slug, ds] of [...bySlug].sort((a, b) => a[0].localeCompare(b[0]))) {
   const start = Number(slug.split("-").pop());
   const finished = start + 300 < nowSec;
   const reasons: Record<string, number> = {};
-  let best: { edge: number; side: Side | undefined; secsLeft: number | null } | null = null;
+  let best: { ev: number; side: Side; secsLeft: number | null } | null = null;
   for (const d of ds) {
-    const code = d.action.kind === "ABSTAIN" ? d.action.reason?.code ?? "ABSTAIN" : d.action.kind;
-    reasons[code] = (reasons[code] ?? 0) + 1;
-    const r = d.action.reason;
-    const edge = d.action.kind === "ENTER" ? d.action.evPerShare! : r?.code === "NO_EDGE" ? r.pFinal! - r.need! : null;
-    if (edge != null && (!best || edge > best.edge)) best = { edge, side: d.action.side ?? r?.side, secsLeft: d.secondsRemaining };
+    reasons[d.plan.reason.code] = (reasons[d.plan.reason.code] ?? 0) + 1;
+    for (const side of ["UP", "DOWN"] as const) {
+      const ev = d.plan.evBuy?.[side];
+      if (ev != null && (!best || ev > best.ev)) best = { ev, side, secsLeft: d.secondsRemaining };
+    }
   }
   const priced = ds.find((d) => d.beat != null);
-  const entry = trades.find((t) => t.kind === "entry" && t.slug === slug);
-  const settle = trades.find((t) => t.kind === "settle" && t.slug === slug);
+  const mine = trades.filter((t) => t.slug === slug);
+  const entries = mine.filter((t) => t.kind === "entry");
+  const exits = mine.filter((t) => t.kind === "exit");
+  const settles = mine.filter((t) => t.kind === "settle");
   const o = finished ? await outcome(slug) : { winner: null, priceToBeat: null, finalPrice: null };
-  const winner = settle?.winner ?? o.winner;
-  const pnl = settle?.pnlUsd ?? null;
+  const winner = settles[0]?.winner ?? o.winner;
+  const closePnl = sum(exits, (t) => t.pnlUsd ?? 0);
+  const settlePnl = sum(settles, (t) => t.pnlUsd ?? 0);
+  const soldOut = (e: Trade) => sum(exits.filter((x) => x.lotId === e.lotId), (x) => x.shares) >= e.shares - 1e-9;
+  const unresolved = entries.filter((e) => !settles.some((s) => s.lotId === e.lotId) && !soldOut(e)).length;
+  const nonTimeReasons = Object.entries(reasons).filter(([k]) => k !== "OUT_OF_TIME_RANGE" || Object.keys(reasons).length === 1);
   rows.push({
     window_start: new Date(start * 1000).toISOString(),
     slug,
-    status: !finished ? "in_progress" : winner ? "resolved" : "awaiting_resolution",
+    status: !finished ? "in_progress" : unresolved > 0 || !winner ? "awaiting_resolution" : "resolved",
     ticks: ds.length,
     joined_secs_left: ds[0]!.secondsRemaining,
     beat: priced?.beat ?? null,
@@ -111,24 +118,23 @@ for (const [slug, ds] of [...bySlug].sort((a, b) => a[0].localeCompare(b[0]))) {
     beat_error_usd: priced?.beat != null && o.priceToBeat != null ? +(priced.beat - o.priceToBeat).toFixed(2) : null,
     final_twap: o.finalPrice,
     winner,
-    decision: entry ? `BUY_${entry.side}` : "SKIP",
-    main_skip_reason: entry ? null : Object.entries(reasons).filter(([k]) => k !== "OUT_OF_TIME_RANGE" || Object.keys(reasons).length === 1).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null,
+    entries: entries.length,
+    exits: exits.length,
+    settled_lots: settles.length,
+    sides: [...new Set(entries.map((t) => t.side))].join("+") || null,
+    first_entry_at: entries[0]?.at ?? null,
+    first_entry_secs_left: entries[0]?.context?.state?.market?.secs_remaining ?? null,
+    spent_usd: entries.length ? r4(sum(entries, (t) => t.shares * t.price + t.feeUsd)) : null,
+    fees_usd: mine.length ? r4(sum(mine, (t) => t.feeUsd)) : null,
+    main_skip_reason: entries.length ? null : nonTimeReasons.sort((a, b) => b[1] - a[1])[0]?.[0] ?? null,
     reason_counts: JSON.stringify(reasons),
-    best_edge_vs_margin: best ? +best.edge.toFixed(4) : null,
-    best_edge_side: best?.side ?? null,
-    best_edge_secs_left: best?.secsLeft ?? null,
-    entry_at: entry?.at ?? null,
-    entry_secs_left: entry?.context?.state?.market?.secs_remaining ?? null,
-    entry_side: entry?.side ?? null,
-    entry_price: entry?.entryPrice ?? null,
-    shares: entry?.size ?? null,
-    cost_usd: entry ? +(entry.size * entry.entryPrice).toFixed(4) : null,
-    fee_usd: entry ? +entry.feeUsd.toFixed(4) : null,
-    fair_p_up: entry?.context?.fairPUp ?? null,
-    mid_up: entry?.context?.midUp ?? null,
-    p_final_up: entry?.context?.pFinalUp ?? null,
-    won: entry && winner ? entry.side === winner : null,
-    pnl_usd: pnl != null ? +pnl.toFixed(4) : null,
+    best_ev_buy: best ? r4(best.ev) : null,
+    best_ev_side: best?.side ?? null,
+    best_ev_secs_left: best?.secsLeft ?? null,
+    settled_won: settles.length ? settles.filter((t) => t.side === t.winner).length : null,
+    close_pnl_usd: exits.length ? r4(closePnl) : null,
+    settle_pnl_usd: settles.length ? r4(settlePnl) : null,
+    total_pnl_usd: exits.length || settles.length ? r4(closePnl + settlePnl) : null,
   });
 }
 writeFileSync(cachePath, JSON.stringify(cache, null, 1));
@@ -138,18 +144,21 @@ const cell = (v: unknown) => (v == null ? "" : /[",\n]/.test(String(v)) ? `"${St
 writeFileSync(`${dir}/windows.csv`, [cols.join(","), ...rows.map((r) => cols.map((c) => cell(r[c])).join(","))].join("\n") + "\n");
 writeFileSync(`${dir}/windows.jsonl`, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
 
-const traded = rows.filter((r) => r.decision !== "SKIP");
-const settled = traded.filter((r) => r.pnl_usd != null);
-const won = settled.filter((r) => r.won).length;
-const pnl = settled.reduce((s, r) => s + (r.pnl_usd as number), 0);
-const cost = settled.reduce((s, r) => s + (r.cost_usd as number) + (r.fee_usd as number), 0);
+const n = (r: Record<string, unknown>, k: string) => (r[k] as number | null) ?? 0;
+const traded = rows.filter((r) => n(r, "entries") > 0);
+const total = (k: string) => rows.reduce((s, r) => s + n(r, k), 0);
+const pnl = total("total_pnl_usd"), staked = total("spent_usd");
 const skips: Record<string, number> = {};
-for (const r of rows) if (r.decision === "SKIP" && r.status !== "in_progress") skips[r.main_skip_reason as string] = (skips[r.main_skip_reason as string] ?? 0) + 1;
-console.log(`windows seen ${rows.length} · priced ${rows.filter((r) => r.beat != null).length} · traded ${traded.length} · settled ${settled.length}`);
-console.log(`won ${won}/${settled.length} · PnL ${pnl >= 0 ? "+" : ""}$${pnl.toFixed(2)} on $${cost.toFixed(2)} staked (${cost ? ((pnl / cost) * 100).toFixed(1) : "0"}%)`);
+for (const r of rows) if (!n(r, "entries") && r.status !== "in_progress") skips[r.main_skip_reason as string] = (skips[r.main_skip_reason as string] ?? 0) + 1;
+const signed = (v: number) => `${v >= 0 ? "+" : "-"}$${Math.abs(v).toFixed(2)}`;
+console.log(`windows seen ${rows.length} · priced ${rows.filter((r) => r.beat != null).length} · traded ${traded.length}`);
+console.log(`lots: ${total("entries")} entries · ${total("exits")} early exits · ${total("settled_lots")} settled (${total("settled_won")} won)`);
+console.log(`PnL: closes ${signed(total("close_pnl_usd"))} · settlement ${signed(total("settle_pnl_usd"))} · total ${signed(pnl)} on $${staked.toFixed(2)} staked (${staked ? ((pnl / staked) * 100).toFixed(1) : "0"}%)`);
 for (const s of ["UP", "DOWN"] as const) {
-  const t = settled.filter((r) => r.entry_side === s);
-  if (t.length) console.log(`  ${s}: ${t.filter((r) => r.won).length}/${t.length} won, ${t.reduce((a, r) => a + (r.pnl_usd as number), 0).toFixed(2)} USD`);
+  const t = trades.filter((x) => x.side === s && x.kind !== "entry");
+  if (t.length) console.log(`  ${s}: ${t.filter((x) => x.kind === "exit").length} exits, ${t.filter((x) => x.kind === "settle").length} settled, ${signed(sum(t, (x) => x.pnlUsd ?? 0))}`);
 }
+const bestRow = rows.reduce<Record<string, unknown> | null>((a, r) => (r.best_ev_buy != null && (!a || n(r, "best_ev_buy") > n(a, "best_ev_buy")) ? r : a), null);
+if (bestRow) console.log(`best edge: ${bestRow.best_ev_side} evBuy ${bestRow.best_ev_buy} in ${bestRow.slug} (${bestRow.best_ev_secs_left}s left)`);
 console.log(`skipped windows by main reason: ${JSON.stringify(skips)}`);
 console.log(`wrote ${dir}/windows.csv and windows.jsonl`);
