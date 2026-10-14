@@ -80,6 +80,7 @@ export class LagEngine {
   private intervals: ReturnType<typeof setInterval>[] = [];
   private lastEvalMs = 0;
   private lastDecision: Decision | null = null;
+  private lastDecisionMs = 0;
   private lastTicker: { rxMs: number; bid: number; ask: number; mid: number } | null = null;
   private lastSampledRx = 0;
   private lastTrade: { price: number; eventMs: number; tradeMs: number; rxMs: number } | null = null;
@@ -225,6 +226,7 @@ export class LagEngine {
       up: this.books.latest(w.info.up), down: this.books.latest(w.info.down), entered: this.store.entered(w.info.slug),
     }, this.cfg);
     this.lastDecision = d;
+    this.lastDecisionMs = nowMs;
     if (d.kind === "signal") this.fire(d, w, w.info, nowMs);
   }
 
@@ -368,26 +370,27 @@ export class LagEngine {
   }
 
   private consoleLine(nowMs: number, w: Win | null): void {
-    const d = this.lastDecision;
+    // Decisions run on Binance ticks; one older than 2s (Binance silent, or a new window) is not shown as current.
+    const d = this.lastDecision && this.lastDecisionMs > nowMs - 2_000 ? this.lastDecision : null;
     const fair = d?.fair ?? null;
     const left = w ? (w.startSec + 300) - nowMs / 1000 : null;
     const cl = this.fair.latestChainlink(nowMs);
-    const upBook = w?.info ? this.books.latest(w.info.up) : null;
+    const mid = midOf(w?.info ? this.books.latest(w.info.up) : null);
+    const gap = fair && mid != null ? fair.fair - mid : null;
     const age = (ms: number | null) => (ms == null ? "  -  " : ms < 1000 ? `${ms.toFixed(0)}ms` : `${(ms / 1000).toFixed(1)}s`);
     const reason = d ? (d.kind === "skip" ? d.reason : "SIGNAL") : "NO_DECISION";
-    const stale = d && d.fair && nowMs - d.fair.atMs > 2_000;
     this.event({
-      k: "tick", rx: nowMs, slug: w?.info?.slug ?? null, left, fair: stale ? null : fair?.fair ?? null, mid: midOf(upBook),
-      gap: stale ? null : d?.gap ?? null, reason, S: fair?.S ?? null, basis: fair?.basis ?? null, sigma: fair?.sigma ?? null, beat: w?.beat?.beat ?? null,
+      k: "tick", rx: nowMs, slug: w?.info?.slug ?? null, left, fair: fair?.fair ?? null, mid, gap, reason,
+      S: fair?.S ?? null, basis: fair?.basis ?? null, sigma: fair?.sigma ?? null, beat: w?.beat?.beat ?? null,
     });
     const ledger = this.store.ledgerRows();
     this.log([
       new Date(nowMs).toISOString().slice(11, 19),
       `w=${w ? String(w.startSec).slice(-4) : "----"}`,
       `left=${left == null ? "-" : left.toFixed(0).padStart(3)}s`,
-      `fair=${fair && !stale ? fair.fair.toFixed(3) : "  -  "}`,
-      `mid=${midOf(upBook)?.toFixed(3) ?? "  -  "}`,
-      `gap=${stale ? "  -   " : fmtSigned(d?.gap ?? null)}`,
+      `fair=${fair ? fair.fair.toFixed(3) : "  -  "}`,
+      `mid=${mid?.toFixed(3) ?? "  -  "}`,
+      `gap=${fmtSigned(gap)}`,
       `bn=${age(this.lastTicker ? nowMs - this.lastTicker.rxMs : null)}`,
       `cl=${age(cl ? nowMs - cl.tsMs : null)}`,
       `bk=${age(this.lastClobRx ? nowMs - this.lastClobRx : null)}`,
