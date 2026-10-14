@@ -12,20 +12,28 @@ export type InferredSide = { bids: BookLevel[]; asks: BookLevel[]; mid: number |
 
 const SIDES: readonly Side[] = ["UP", "DOWN"];
 const other = (s: Side): Side => (s === "UP" ? "DOWN" : "UP");
-const r4 = (x: number) => Math.round(x * 1e4) / 1e4;
+/**
+ * Book prices sit on the 0.001 grid. Prints carry float noise from the data API (0.5099999992 for 0.51); left raw,
+ * a most-recent print at 0.51 would hide depth printed at 0.5099999992 as "better than the best". Fills still use
+ * the raw print prices.
+ */
+const tick = (x: number) => Math.round(x * 1000) / 1000;
 
 /** Levels proven by recent prints of one kind: best = the most recent price, then every worse recent price. */
 function levelsOf(prints: ReadonlyArray<TradePrint>, book: "asks" | "bids"): BookLevel[] {
   if (!prints.length) return [];
-  const best = prints[prints.length - 1]!.price;
+  const best = tick(prints[prints.length - 1]!.price);
   const worseOrEqual = (p: number) => (book === "asks" ? p >= best : p <= best);
   const size = new Map<number, number>();
-  for (const p of prints) if (worseOrEqual(p.price)) size.set(p.price, (size.get(p.price) ?? 0) + p.size);
+  for (const p of prints) {
+    const px = tick(p.price);
+    if (worseOrEqual(px)) size.set(px, (size.get(px) ?? 0) + p.size);
+  }
   return [...size].map(([price, sz]) => ({ price, size: sz })).sort((a, b) => (book === "asks" ? a.price - b.price : b.price - a.price));
 }
 
 /** A bid of the other outcome at q is an ask of this one at 1 - q, and vice versa. */
-const complement = (levels: BookLevel[]): BookLevel[] => levels.map((l) => ({ price: r4(1 - l.price), size: l.size }));
+const complement = (levels: BookLevel[]): BookLevel[] => levels.map((l) => ({ price: tick(1 - l.price), size: l.size }));
 
 export function inferBook(view: TapeView, asOfMs: number, viewSec = VIEW_SEC): Record<Side, InferredSide> {
   const recent = view.prints.filter((p) => p.ms > asOfMs - viewSec * 1000);
@@ -36,7 +44,7 @@ export function inferBook(view: TapeView, asOfMs: number, viewSec = VIEW_SEC): R
     const asks = direct(s, "asks").length ? direct(s, "asks") : complement(direct(other(s), "bids"));
     const bids = direct(s, "bids").length ? direct(s, "bids") : complement(direct(other(s), "asks"));
     let last: number | null = null;
-    for (const p of view.prints) if (p.outcome === s) last = p.price;
+    for (const p of view.prints) if (p.outcome === s) last = tick(p.price);
     out[s] = { asks, bids, last, mid: asks.length && bids.length ? (asks[0]!.price + bids[0]!.price) / 2 : last };
   }
   return out;

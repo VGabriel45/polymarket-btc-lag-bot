@@ -30,6 +30,16 @@ test("book: most recent print is best, worse recent prices are depth, old and be
   near(b.DOWN.mid!, 0.48);
 });
 
+test("book: float noise in print prices does not split or hide a level", () => {
+  const prints: P[] = [
+    { sec: T0 + 20, outcome: "UP", takerSide: "BUY", price: 0.5099999992, size: 10 },
+    { sec: T0 + 21, outcome: "UP", takerSide: "BUY", price: 0.5100000004, size: 5 },
+    { sec: T0 + 22, outcome: "UP", takerSide: "BUY", price: 0.51, size: 1 },
+  ];
+  const asOf = (T0 + 30) * 1000;
+  assert.deepEqual(inferBook(new Tape({ ...synthTape(T0), prints }).view(asOf), asOf).UP.asks, [{ price: 0.51, size: 16 }]);
+});
+
 test("market: no tape or no prints means unavailable, never a made-up book", async () => {
   const shelf = new TapeShelf([new Tape({ ...synthTape(T0), prints: [] })]);
   const clock = new TapeClock((T0 + 10) * 1000);
