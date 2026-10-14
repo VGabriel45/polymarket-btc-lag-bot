@@ -108,7 +108,7 @@ export class FairStore {
     let last = NaN;
     for (let s = nowSec - VOL_LOOKBACK_SEC; s < nowSec; s++) {
       const p = this.midBySec.get(s);
-      if (p && p.rxMs <= tMs) last = p.mid;
+      if (p) last = p.mid;
       series.push(last);
     }
     return sigmaPerSec(series);
