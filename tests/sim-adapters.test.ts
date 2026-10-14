@@ -96,7 +96,7 @@ test("history: a Binance 1s close is known when its kline closes; prints keep ou
   // spot1s[600] is the kline opening at the start second; its close is known one second later.
   assert.deepEqual(d.spot[600], { ms: (T0 + 1) * 1000, value: 80_600 });
   assert.deepEqual(d.prints, [
-    { sec: T0 + 5, outcome: "DOWN", takerSide: "SELL", price: 0.42, size: 12 },
+    { sec: T0 + 5, outcome: "DOWN", takerSide: "SELL", price: 0.4199999, size: 12 },
     { sec: T0 + 6, outcome: "UP", takerSide: "BUY", price: 0.58, size: 3 },
   ]);
   assert.equal(tapeDataFrom({ start: T0, ptb: null, final: 1, gammaWinner: "UP", config: "btc-5m-twap-60", spot1s }, { start: T0, trades: [] }), "unresolved");

@@ -33,9 +33,8 @@ export function tapeDataFrom(w: HistRow, t: TradesRow): TapeData | string {
     start: w.start,
     // spot1s[i] is the close of the Binance 1s kline opening at start-600+i, known when that kline closes.
     spot: w.spot1s.map((value, i) => ({ ms: (w.start - PRE_SEC + i + 1) * 1000, value })),
-    prints: t.trades.map(([sec, o, sd, price, size]) => ({
-      sec, outcome: o === 0 ? "UP" : "DOWN", takerSide: sd === 1 ? "BUY" : "SELL", price: Math.round(price * 1e4) / 1e4, size,
-    })),
+    // Raw prices, unrounded: a fill is never a hair better than the print it came from.
+    prints: t.trades.map(([sec, o, sd, price, size]) => ({ sec, outcome: o === 0 ? "UP" : "DOWN", takerSide: sd === 1 ? "BUY" : "SELL", price, size })),
     ptb: w.ptb,
     resolution: { winner: w.gammaWinner, final: w.final },
   };
