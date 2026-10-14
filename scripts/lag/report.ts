@@ -114,6 +114,7 @@ type Tick = { k: "tick"; rx: number; slug: string | null; fair: number | null; m
 type Lat = { k: "lat"; clockOffsetMs: number | null } & Record<string, { n: number; p10: number; p50: number; p90: number; max: number } | null | number | string>;
 const ticks: Tick[] = [];
 const latRows: Lat[] = [];
+const prints: { w: number; s: "UP" | "DOWN"; px: number; rx: number; ex: number | null }[] = [];
 const counts: Record<string, number> = {};
 const conn: string[] = [];
 if (existsSync(join(DIR, "events.jsonl"))) {
@@ -122,11 +123,12 @@ if (existsSync(join(DIR, "events.jsonl"))) {
     const k = /"k":"(\w+)"/.exec(line)?.[1];
     if (!k) continue;
     counts[k] = (counts[k] ?? 0) + 1;
-    if (k !== "tick" && k !== "lat" && k !== "conn") continue;
+    if (k !== "tick" && k !== "lat" && k !== "conn" && k !== "pt") continue;
     try {
       const r = JSON.parse(line);
       if (k === "tick") ticks.push(r as Tick);
       else if (k === "lat") latRows.push(r as Lat);
+      else if (k === "pt") prints.push(r);
       else conn.push(`${new Date(r.rx).toISOString().slice(11, 19)} ${r.feed}: ${r.s}`);
     } catch { /* partial last line */ }
   }
@@ -148,6 +150,37 @@ FOLLOW.slice(0, -1).forEach((_, b) => {
   });
   console.log(`  ${label(FOLLOW, b).padEnd(15)} ${String(xs.length).padStart(5)} ${cells.join("")}`);
 });
+
+// leadlag.ts measured the gap against pm = median UP-equivalent taker print of the latest second with prints.
+// Rebuilding that from the recorded prints shows whether large gaps come from stale prints rather than the book.
+console.log(`\ngap against the book mid vs against the last print second (leadlag.ts pm), per 1s tick with a fair value`);
+const printSecs = new Map<number, Map<number, number[]>>();
+for (const p of prints) {
+  const secs = printSecs.get(p.w) ?? printSecs.set(p.w, new Map()).get(p.w)!;
+  const sec = Math.floor((p.ex ?? p.rx) / 1000);
+  (secs.get(sec) ?? secs.set(sec, []).get(sec)!).push(p.s === "UP" ? p.px : 1 - p.px);
+}
+const GAP_HIST = [0, 0.05, 0.1, 0.15, 0.2, 0.3, 1.01];
+const histBook = GAP_HIST.slice(0, -1).map(() => 0), histPrint = GAP_HIST.slice(0, -1).map(() => 0);
+let printAgeSum = 0, printN = 0;
+for (const t of ticks) {
+  if (t.fair == null || t.gap == null || !t.slug || t.left == null || t.left < 10) continue;
+  const secs = printSecs.get(Number(t.slug.split("-").pop()));
+  const nowSec = Math.floor(t.rx / 1000);
+  let pm: number | null = null, age = 0;
+  for (let s = nowSec; secs && s > nowSec - 300; s--) {
+    const xs = secs.get(s);
+    if (xs) { pm = [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]!; age = nowSec - s; break; }
+  }
+  histBook[bucketOf(Math.abs(t.gap), GAP_HIST)]!++;
+  if (pm == null) continue;
+  histPrint[bucketOf(Math.abs(t.fair - pm), GAP_HIST)]!++;
+  printAgeSum += age;
+  printN++;
+}
+console.log(`  |gap| bucket   ${GAP_HIST.slice(0, -1).map((_, i) => label(GAP_HIST, i).padStart(12)).join("")}`);
+console.log(`  vs book mid    ${histBook.map((n) => String(n).padStart(12)).join("")}`);
+console.log(`  vs last print  ${histPrint.map((n) => String(n).padStart(12)).join("")}   (mean print age ${printN ? (printAgeSum / printN).toFixed(1) : "-"}s)`);
 
 console.log(`\nfeed latency, local receive - exchange timestamp (ms): median of per-minute quantiles; "corrected" adds the Binance clock offset`);
 const offsets = latRows.map((r) => r.clockOffsetMs).filter((x): x is number => typeof x === "number");
