@@ -24,6 +24,8 @@ export type EngineOptions = {
   /** Snapshots every PUBLISH_EVERY_MS and on every signal, fill, miss, settle and feed status. */
   onSnapshot?: (s: LagSnapshot) => void;
   now?: () => number;
+  /** Write the millisecond recorder (events.jsonl, ~2.5 GB/day); signals, ledger and positions are always kept. */
+  record?: boolean;
 };
 
 const PUBLISH_EVERY_MS = 250;
@@ -118,7 +120,7 @@ export class LagEngine {
     this.onSnapshot = opts.onSnapshot ?? null;
     const now = (this.now = opts.now ?? Date.now);
     this.startedAtMs = now();
-    this.store = new LagStore(outDir);
+    this.store = new LagStore(outDir, opts.record ?? true);
     this.signalHistory = this.store.signalRows<SignalOutcome>();
     for (const r of this.store.ledgerRows().slice(-10)) this.activity.push(settleActivity(r));
     this.bn = new BinanceFeed({ onMsg: (m, rx) => this.onBinance(m, rx), onStatus: (s) => this.status("binance", s) }, now);

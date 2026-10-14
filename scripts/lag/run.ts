@@ -4,6 +4,7 @@
  *   npm run lag:paper
  *   LAG_THETA=0.2 LAG_LATENCY_MS=250 LAG_SLIPPAGE=0.02 LAG_STAKE_USD=100 LAG_MAX_PER_WINDOW=1 LAG_OUT=data/lag-paper
  *   LAG_DURATION_SEC=1200   stop by itself after this many seconds (default: run until SIGINT)
+ *   LAG_RECORD=1   also write the millisecond recorder (events.jsonl, ~2.5 GB/day); off by default
  *   --headless or LAG_HEADLESS=1   one console line per second instead of the dashboard (the default off a TTY)
  */
 import { readFileSync } from "node:fs";
@@ -47,7 +48,7 @@ const log = headless
       if (logTail.length > LOG_KEEP) logTail.splice(0, logTail.length - LOG_KEEP);
     };
 log(`lag paper: out=${out} ${JSON.stringify(cfg)}${durationSec ? ` duration=${durationSec}s` : ""}`);
-const engine = new LagEngine(cfg, out, { log, onSnapshot: headless ? undefined : (snap) => emit?.({ snap, log: logTail }) });
+const engine = new LagEngine(cfg, out, { log, record: process.env.LAG_RECORD === "1", onSnapshot: headless ? undefined : (snap) => emit?.({ snap, log: logTail }) });
 
 let ui: Instance | null = null;
 let stopping = false;

@@ -52,7 +52,7 @@ export class LagStore {
   private readonly outcomes = new Set<string>();
   private events: WriteStream | null = null;
 
-  constructor(readonly dir: string) {
+  constructor(readonly dir: string, private readonly record = true) {
     mkdirSync(dir, { recursive: true });
     let s: Partial<PositionsFile> = {};
     try { s = JSON.parse(readFileSync(this.path("positions.json"), "utf8")) as Partial<PositionsFile>; } catch { /* first run */ }
@@ -137,6 +137,7 @@ export class LagStore {
 
   /** The recorder: high-rate rows go through one buffered append stream. */
   event(row: unknown): void {
+    if (!this.record) return;
     this.events ??= createWriteStream(this.path("events.jsonl"), { flags: "a" });
     this.events.write(`${JSON.stringify(row)}\n`);
   }

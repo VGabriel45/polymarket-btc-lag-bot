@@ -1,0 +1,6 @@
+.env
+.env.*
+data/
+.claude/
+node_modules/
+vendor/
