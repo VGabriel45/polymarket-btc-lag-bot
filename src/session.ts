@@ -57,7 +57,12 @@ import { loadBook, positionsPath, saveBook } from "./pnl/positions.js";
 import { appendDecisionLog, appendTradeJournal, type DecisionContext } from "./pnl/journal.js";
 import { TraceRing, summarizeTick, voiceLine } from "./trace.js";
 
-type TickCtx = { state: Record<string, unknown>; fair: number; pFinal: number | null; jev: JevFeatures | null; usedJev: boolean };
+/** `calibrated` exists only on ticks where the live book gave a mid and the calibrator ran. */
+type TickCtx = {
+  state: Record<string, unknown>;
+  fair: number;
+  calibrated: { midUp: number; pFinal: number; jev: JevFeatures | null; usedJev: boolean } | null;
+};
 type TickFill = TickSnapshot["fills"][number];
 
 const SETTLE_POLL_MS = 15_000;
@@ -248,9 +253,10 @@ export class WindowSession {
     }
 
     const fills: TickFill[] = [];
-    if (market && ctx?.pFinal != null && beat) {
+    const cal = ctx?.calibrated;
+    if (market && ctx && cal && beat) {
       const dc: Omit<DecisionContext, "ev"> = {
-        state: ctx.state, fairPUp: ctx.fair, midUp: market.bySide.UP.mid, pFinalUp: ctx.pFinal, usedJev: ctx.usedJev, jev: ctx.jev, beatSource: beat.source,
+        state: ctx.state, fairPUp: ctx.fair, midUp: cal.midUp, pFinalUp: cal.pFinal, usedJev: cal.usedJev, jev: cal.jev, beatSource: beat.source,
       };
       for (const intent of plan.intents) {
         const f = intent.kind === "CLOSE" ? await this.close(intent, market, nowMs, dc) : await this.open(intent, market, nowMs, dc);
@@ -265,8 +271,8 @@ export class WindowSession {
     const midUp = market ? market.bySide.UP.mid : null;
     appendDecisionLog({
       tickId, at: isoAt(nowMs), phase, slug, secondsRemaining: Math.max(0, Math.round(secondsLeft)), mode: this.mode,
-      plan, fills, openLots: open, cashUsd: cash, equityUsd: equity, fairPUp: ctx?.fair ?? null, midUp, pFinalUp: ctx?.pFinal ?? null,
-      jev: ctx?.jev ?? null, beat: beat?.beat ?? null, beatSource: beat?.source ?? null, state: ctx?.state ?? null,
+      plan, fills, openLots: open, cashUsd: cash, equityUsd: equity, fairPUp: ctx?.fair ?? null, midUp, pFinalUp: cal?.pFinal ?? null,
+      jev: cal?.jev ?? null, beat: beat?.beat ?? null, beatSource: beat?.source ?? null, state: ctx?.state ?? null,
       book: market ? { upBid: market.bySide.UP.bestBid, upAsk: market.bySide.UP.bestAsk, downBid: market.bySide.DOWN.bestBid, downAsk: market.bySide.DOWN.bestAsk } : null,
     }, this.cfg.pnlPath);
     for (const row of summarizeTick(plan, fills, this.trace.decisions[this.trace.decisions.length - 1])) this.trace.pushDecision({ tickId, ...row });
@@ -283,10 +289,10 @@ export class WindowSession {
       } : null,
       btc: { spot: spot?.value ?? null, twap60: twap?.value ?? null, priceToBeat: beat?.beat ?? null, beatSource: beat?.source ?? null },
       health: { market: marketHealth, feed: feedHealth },
-      state: ctx?.state ?? null, fairPUp: ctx?.fair ?? null, pFinalUp: ctx?.pFinal ?? null, jev: ctx?.jev ?? null,
+      state: ctx?.state ?? null, fairPUp: ctx?.fair ?? null, pFinalUp: cal?.pFinal ?? null, jev: cal?.jev ?? null,
       lastOrder: this.lastOrder, intentLogTail: this.cfg.pen.tail?.(8) ?? [],
       lastPnL: this.ledger[this.ledger.length - 1] ?? null, cumulativePnLUsd: this.ledger.reduce((s, r) => s + r.pnlUsd, 0),
-      unrealizedPnLUsd: market && open.length ? open.reduce((s, l) => s + l.shares * (markPrice(market!, l.side) - l.entryPrice) - l.entryFeeUsd, 0) : null,
+      unrealizedPnLUsd: market && open.length ? open.reduce((s, l) => s + l.shares * ((mark(l) ?? l.entryPrice) - l.entryPrice) - l.entryFeeUsd, 0) : null,
       riskHalt: this.halt(nowMs),
       decisionLog: [...this.trace.decisions], activityLog: [...this.trace.activity],
       tickMs: this.cfg.tickMs, voice: voiceLine(plan, fills),
@@ -330,12 +336,18 @@ export class WindowSession {
       bookAgeSec: 0, volScale: cal.volScale, feeRate: m.feeRate ?? undefined,
     });
     const fair = b.est.pUp;
-    if (b.stale) return { plan: idle({ code: "STALE_INPUTS", detail: "spot or book stale" }), ctx: { state: b.state, fair, pFinal: null, jev: null, usedJev: false } };
+    const uncalibrated = (reason: Reason) => ({ plan: idle(reason), ctx: { state: b.state, fair, calibrated: null } });
+    if (b.stale) return uncalibrated({ code: "STALE_INPUTS", detail: "spot or book stale" });
+    const midUp = m.bySide.UP.mid;
+    if (midUp == null || m.bySide.DOWN.mid == null) {
+      const q = (s: "UP" | "DOWN") => `${s} ${m.bySide[s].bestBid ?? "-"}/${m.bySide[s].bestAsk ?? "-"}`;
+      return uncalibrated({ code: "NO_TWO_SIDED_BOOK", detail: `bid/ask ${q("UP")}, ${q("DOWN")}` });
+    }
 
     const r = this.cfg.rules;
     if (x.secondsLeft >= r.minSecondsToEnter && x.secondsLeft <= r.maxSecondsToEnter) this.askJev(m.eventSlug, b.state, x.nowMs);
     const jev = this.jev?.slug === m.eventSlug ? this.jev.features : null;
-    const pf = pFinalUp(cal, fair, m.bySide.UP.mid, jev);
+    const pf = pFinalUp(cal, fair, midUp, jev);
     const cash = cashUsd(this.cfg.startingBalanceUsd, this.ledger, this.book);
     const exposure = exposureUsd(this.book);
     const plan = planTrades({
@@ -345,7 +357,7 @@ export class WindowSession {
       cashUsd: cash, equityUsd: equityUsd(cash, this.book, (l) => (l.slug === m.eventSlug ? markPrice(m, l.side) : null)),
       exposureHeadroomUsd: this.cfg.risk.maxOpenExposureUsd - exposure, halt: this.halt(x.nowMs), dataSuspect: jev?.dataSuspect ?? null,
     });
-    return { plan, ctx: { state: b.state, fair, pFinal: pf.p, jev, usedJev: pf.usedJev } };
+    return { plan, ctx: { state: b.state, fair, calibrated: { midUp, pFinal: pf.p, jev, usedJev: pf.usedJev } } };
   }
 
   private async send(kind: "buy" | "sell", order: IntendedOrder, market: DomainMarket, nowMs: number): Promise<Fill | null | "error"> {

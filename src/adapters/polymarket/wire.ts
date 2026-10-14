@@ -35,8 +35,6 @@ export type GammaEventWire = {
 };
 
 export type ClobSideQuotes = {
-  mid: number | null;
-  spread: number | null;
   lastTrade: number | null;
   bestBid: number | null;
   bestAsk: number | null;
@@ -129,11 +127,23 @@ function mapOutcomePrices(
   return mapped;
 }
 
-/** Drop a CLOB top-of-book print that is a stub wing far from mid. */
-function saneTop(top: number | null, mid: number): number | null {
-  if (top == null || !Number.isFinite(top)) return null;
-  if (Math.abs(top - mid) > 0.25) return null;
-  return top;
+type Top = { bestBid: number | null; bestAsk: number | null };
+type QuotedTop = Top & { mid: number | null; spread: number | null };
+
+const complement = (px: number | null) => (px == null ? null : +(1 - px).toFixed(6));
+
+/**
+ * Each outcome's best bid/ask from its own book, else from the complement token: a DOWN bid at x is an offer
+ * to sell UP at 1 - x, and a DOWN ask at x is a bid for UP at 1 - x. mid exists only when both are priced.
+ */
+export function quotedTops(up: Top, down: Top): Record<Side, QuotedTop> {
+  const quote = (own: Top, other: Top): QuotedTop => {
+    const bestBid = own.bestBid ?? complement(other.bestAsk);
+    const bestAsk = own.bestAsk ?? complement(other.bestBid);
+    const both = bestBid != null && bestAsk != null;
+    return { bestBid, bestAsk, mid: both ? (bestBid + bestAsk) / 2 : null, spread: both ? bestAsk - bestBid : null };
+  };
+  return { UP: quote(up, down), DOWN: quote(down, up) };
 }
 
 /**
@@ -160,40 +170,26 @@ export function domainMarketFromGamma(
     parseJsonArray(market.outcomePrices),
   );
 
-  const bySide = {} as DomainMarket["bySide"];
+  const raw: Partial<Record<Side, { tokenId: string; label: string; q: ClobSideQuotes | undefined }>> = {};
   for (let i = 0; i < outcomes.length; i++) {
     const side = classifyOutcome(outcomes[i]!);
-    if (!side) continue;
-    const tokenId = tokenIds[i]!;
-    const q = quotesByToken[tokenId] ?? {
-      mid: null,
-      spread: null,
-      lastTrade: null,
-      bestBid: null,
-      bestAsk: null,
-      bids: [],
-      asks: [],
-    };
-    const gammaPx = mappedPrices?.[side] ?? null;
-    const mid = q.mid ?? gammaPx ?? 0.5;
-    const bestBid = saneTop(q.bestBid, mid);
-    const bestAsk = saneTop(q.bestAsk, mid);
-    bySide[side] = {
-      tokenId: asTokenId(tokenId),
-      outcomeLabel: outcomes[i]!,
-      mid,
-      bestBid,
-      bestAsk,
-      spread: q.spread,
-      lastTrade: q.lastTrade,
-      bids: bestBid == null ? [] : q.bids,
-      asks: bestAsk == null ? [] : q.asks,
-    };
+    if (side) raw[side] = { tokenId: tokenIds[i]!, label: outcomes[i]!, q: quotesByToken[tokenIds[i]!] };
   }
-
-  if (!bySide.UP || !bySide.DOWN) {
+  const { UP, DOWN } = raw;
+  if (!UP || !DOWN) {
     throw new Error("could not map Up/Down outcomes from gamma market");
   }
+  const none = { bestBid: null, bestAsk: null };
+  const tops = quotedTops(UP.q ?? none, DOWN.q ?? none);
+  const side = (s: Side, r: typeof UP): DomainMarket["bySide"][Side] => ({
+    tokenId: asTokenId(r.tokenId),
+    outcomeLabel: r.label,
+    ...tops[s],
+    lastTrade: r.q?.lastTrade ?? null,
+    bids: r.q?.bids ?? [],
+    asks: r.q?.asks ?? [],
+  });
+  const bySide = { UP: side("UP", UP), DOWN: side("DOWN", DOWN) };
 
   const endsRaw = market.endDate ?? market.end_date_iso ?? null;
   const vol = toNum(market.volume24hr ?? market.volume_24hr) ?? 0;
@@ -235,6 +231,16 @@ export function domainMarketFromDomainJson(raw: unknown): DomainMarket {
   if (!o?.bySide?.UP?.tokenId || !o?.bySide?.DOWN?.tokenId) {
     throw new Error("fixture missing bySide.UP/DOWN");
   }
+  const levels = (s: Side) => ({ bids: levelsOf(o.bySide[s].bids), asks: levelsOf(o.bySide[s].asks) });
+  const book = { UP: levels("UP"), DOWN: levels("DOWN") };
+  const topOf = (s: Side) => ({ bestBid: book[s].bids[0]?.price ?? null, bestAsk: book[s].asks[0]?.price ?? null });
+  const tops = quotedTops(topOf("UP"), topOf("DOWN"));
+  const side = (s: Side): DomainMarket["bySide"][Side] => ({
+    ...o.bySide[s],
+    tokenId: asTokenId(String(o.bySide[s].tokenId)),
+    ...tops[s],
+    ...book[s],
+  });
   return {
     eventSlug: o.eventSlug,
     question: o.question,
@@ -247,20 +253,7 @@ export function domainMarketFromDomainJson(raw: unknown): DomainMarket {
     feeRate: o.feeRate ?? null,
     priceToBeat: o.priceToBeat ?? null,
     finalPrice: o.finalPrice ?? null,
-    bySide: {
-      UP: {
-        ...o.bySide.UP,
-        tokenId: asTokenId(String(o.bySide.UP.tokenId)),
-        bids: levelsOf(o.bySide.UP.bids),
-        asks: levelsOf(o.bySide.UP.asks),
-      },
-      DOWN: {
-        ...o.bySide.DOWN,
-        tokenId: asTokenId(String(o.bySide.DOWN.tokenId)),
-        bids: levelsOf(o.bySide.DOWN.bids),
-        asks: levelsOf(o.bySide.DOWN.asks),
-      },
-    },
+    bySide: { UP: side("UP"), DOWN: side("DOWN") },
   };
 }
 

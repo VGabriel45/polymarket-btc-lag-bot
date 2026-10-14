@@ -4,7 +4,8 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WindowSession } from "../src/session.js";
-import type { CalibrationFile } from "../src/edge/calibration.js";
+import { loadCalibration, type CalibrationFile } from "../src/edge/calibration.js";
+import { domainMarketFromGamma } from "../src/adapters/polymarket/wire.js";
 import type { DomainMarket, IntendedOrder, Judge, MarketSource, OrderExecutor, PnLRecord, SessionConfig, SettlementFeed, TickSnapshot } from "../src/domain.js";
 import { nowIso } from "../src/domain.js";
 import { dryExecutor } from "../src/broker/dry.js";
@@ -13,6 +14,8 @@ import { mkMarket } from "./helpers.js";
 const START = 1_790_000_100; // multiple of 300
 const SLUG = `btc-updown-5m-${START}`;
 const BEAT = 85_000;
+/** Spot this far under the beat, 150 s before the end, puts the code fair value at ~0.02 under the shipped volScale. */
+const FAIR_002_GAP = 133;
 const fee = (px: number) => 0.07 * px * (1 - px);
 const near = (a: number, b: number, msg?: string) => assert.ok(Math.abs(a - b) < 1e-6, `${msg ?? ""} ${a} != ${b}`);
 
@@ -184,6 +187,28 @@ test("Jev never blocks a tick: one call in flight, ticks keep trading, a late an
   await new Promise((r) => setImmediate(r));
   s2.at(151);
   assert.equal((await sess2.tick()).jev?.upWins, 0.9);
+});
+
+test("replay of btc-updown-5m-1791968100: a one-sided book with fair 0.02 opens nothing", async () => {
+  const s = setup();
+  const event = { slug: SLUG, markets: [{ outcomes: '["Up","Down"]', clobTokenIds: '["up","down"]', outcomePrices: '["0.185","0.815"]', feeSchedule: { exponent: 1, rate: 0.07 } }] };
+  const lv = (price: number) => [{ price, size: 10_000 }];
+  // UP bid null, UP ask 0.01 (deeper asks up to the 0.049 the bot paid); DOWN bid 0.99, DOWN ask null.
+  const recorded = domainMarketFromGamma(event, {
+    up: { lastTrade: null, bestBid: null, bestAsk: 0.01, bids: [], asks: [...lv(0.01), ...lv(0.036), ...lv(0.049)] },
+    down: { lastTrade: null, bestBid: 0.99, bestAsk: null, bids: lv(0.99), asks: [] },
+  });
+  s.markets[SLUG] = recorded;
+  s.cfg.calibration = loadCalibration();
+  s.setSpot(BEAT - FAIR_002_GAP);
+  const sess = new WindowSession(s.cfg);
+  await sess.init();
+  const t = await sess.tick();
+  assert.ok(t.fairPUp != null && Math.abs(t.fairPUp - 0.02) < 0.005, `fair ${t.fairPUp}`);
+  assert.equal(t.plan.reason.code, "NO_TWO_SIDED_BOOK");
+  assert.equal(t.plan.intents.filter((i) => i.kind === "OPEN").length, 0);
+  assert.equal(t.fills.length, 0);
+  assert.equal(t.pFinalUp, null, "the calibrator never sees a mid the book does not have");
 });
 
 test("no beat -> no trade", async () => {

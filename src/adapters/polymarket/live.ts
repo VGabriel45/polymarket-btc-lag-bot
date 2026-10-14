@@ -41,17 +41,13 @@ function numField(v: unknown, key: string): number | null {
 
 const CLOB_TIMEOUT_MS = 4_000;
 
-/** One /book call per token (with a hard timeout): top levels with sizes; mid = (bid+ask)/2 of the real top. */
+/** One /book call per token (with a hard timeout): top levels with sizes. */
 async function clobQuotes(tokenId: string): Promise<ClobSideQuotes> {
   const book = await fetchJson(`${CLOB_HOST}/book?token_id=${encodeURIComponent(tokenId)}`, {
     signal: AbortSignal.timeout(CLOB_TIMEOUT_MS),
   });
   const { bids, asks } = bookLevels(book);
-  const bestBid = bids[0]?.price ?? null;
-  const bestAsk = asks[0]?.price ?? null;
-  const mid = bestBid != null && bestAsk != null ? (bestBid + bestAsk) / 2 : null;
-  const spread = bestBid != null && bestAsk != null ? bestAsk - bestBid : null;
-  return { mid, spread, lastTrade: numField(book, "last_trade_price"), bestBid, bestAsk, bids, asks };
+  return { lastTrade: numField(book, "last_trade_price"), bestBid: bids[0]?.price ?? null, bestAsk: asks[0]?.price ?? null, bids, asks };
 }
 
 async function sampleForSlug(slug: string): Promise<Sample<DomainMarket>> {

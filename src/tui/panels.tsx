@@ -193,7 +193,7 @@ export function MarketHeader({ snap }: { snap: TickSnapshot }): React.ReactEleme
       </Box>
       {snap.fairPUp != null ? (
         <Text color={Y} dimColor>
-          fair P(UP)={snap.fairPUp.toFixed(3)} · p_final={snap.pFinalUp?.toFixed(3) ?? "?"} · mid={m?.upMid.toFixed(3) ?? "?"}
+          fair P(UP)={snap.fairPUp.toFixed(3)} · p_final={snap.pFinalUp?.toFixed(3) ?? "?"} · mid={m?.upMid?.toFixed(3) ?? "?"}
           {snap.jev ? ` · Jev up_wins=${snap.jev.upWins.toFixed(2)} suspect=${snap.jev.dataSuspect.toFixed(2)}` : " · Jev —"}
           {b?.beatSource ? ` · beat src=${b.beatSource}` : ""}
         </Text>
@@ -218,8 +218,8 @@ export function ChartAndDepth({
   upTrail: readonly number[];
 }): React.ReactElement {
   const m = snap.market;
-  const mid = m?.upMid ?? 0.5;
-  const chart = chartGrid(upTrail.length ? upTrail : [mid], 56, 8);
+  const mid = m?.upMid ?? null;
+  const chart = chartGrid(upTrail.length ? upTrail : mid != null ? [mid] : [], 56, 8);
   const depth = depthBook({
     bid: m?.upBid ?? null,
     ask: m?.upAsk ?? null,
@@ -228,7 +228,7 @@ export function ChartAndDepth({
   });
   const yHi = chart.max.toFixed(2);
   const yLo = chart.min.toFixed(2);
-  const last = chart.last != null ? chart.last.toFixed(3) : mid.toFixed(3);
+  const last = chart.last != null ? chart.last.toFixed(3) : "—";
 
   return (
     <Box width={100}>
@@ -370,9 +370,9 @@ export function DecisionPanel({ snap, minEdge }: { snap: TickSnapshot; minEdge: 
       {p != null ? (
         <>
           <Text color={GB} bold>
-            p_final(UP) {formatConfHero(p)} <Text color={G}>(fair {snap.fairPUp?.toFixed(3)} · mid {snap.market?.upMid.toFixed(3)})</Text>
+            p_final(UP) {formatConfHero(p)} <Text color={G}>(fair {snap.fairPUp?.toFixed(3)} · mid {snap.market?.upMid?.toFixed(3) ?? "—"})</Text>
           </Text>
-          <Text color={GB}>[{gateBar(p, snap.market?.upMid ?? 0.5, 40)}]</Text>
+          <Text color={GB}>[{gateBar(p, snap.market?.upMid ?? null, 40)}]</Text>
           <Text color={G} dimColor>
             gate: p_final - ask - fee &gt; {minEdge.toFixed(3)}
           </Text>

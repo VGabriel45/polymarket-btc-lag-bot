@@ -57,6 +57,27 @@ test("Gamma wire: feeSchedule and eventMetadata are read, not hardcoded", () => 
   assert.deepEqual(m.outcomePrices, { UP: 0, DOWN: 1 });
 });
 
+test("Gamma wire: mid comes only from the live book, a missing top from the complement token", () => {
+  const event = { slug: "btc-updown-5m-1791968100", markets: [{ outcomes: '["Up","Down"]', clobTokenIds: '["a","b"]', outcomePrices: '["0.185","0.815"]' }] };
+  const q = (bids: number[], asks: number[]) => ({
+    lastTrade: null, bestBid: bids[0] ?? null, bestAsk: asks[0] ?? null,
+    bids: bids.map((price) => ({ price, size: 100 })), asks: asks.map((price) => ({ price, size: 100 })),
+  });
+  // Recorded one-sided book of btc-updown-5m-1791968100: Gamma's stale 0.185 must not become the UP mid.
+  const oneSided = domainMarketFromGamma(event, { a: q([], [0.01]), b: q([0.99], []) });
+  assert.deepEqual(
+    [oneSided.bySide.UP.bestBid, oneSided.bySide.UP.bestAsk, oneSided.bySide.UP.mid, oneSided.bySide.DOWN.mid],
+    [null, 0.01, null, null],
+  );
+  assert.equal(domainMarketFromGamma(event, {}).bySide.UP.mid, null, "no book at all: no mid");
+
+  const complemented = domainMarketFromGamma(event, { a: q([], [0.4]), b: q([0.58], [0.62]) });
+  assert.equal(complemented.bySide.UP.bestBid, 0.38, "UP bid = 1 - DOWN ask");
+  assert.equal(complemented.bySide.UP.mid, 0.39);
+  assert.equal(complemented.bySide.DOWN.mid, 0.6);
+  assert.equal(complemented.bySide.UP.bids.length, 0, "levels stay the token's own book");
+});
+
 test("RTDS parse is strict and freshness uses the payload timestamp", () => {
   const now = 1_790_000_000_000;
   const ok = parseRtds({ topic: "crypto_prices_twap_sixty", payload: { symbol: "btc/usd", value: 85000, timestamp: now - 2000 } }, now);

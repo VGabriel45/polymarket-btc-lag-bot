@@ -15,7 +15,8 @@ import { loadCalibration } from "../../src/edge/calibration.js";
 import { typeSafeJudge } from "../../src/adapters/jev/typesafe.js";
 import { dryExecutor } from "../../src/broker/dry.js";
 import { headlessLine } from "../../src/cli/run.js";
-import { asIsoTime, asTokenId, type DomainMarket, type MarketSource, type SettlementFeed } from "../../src/domain.js";
+import { asIsoTime, asTokenId, type DomainMarket, type MarketSource, type SettlementFeed, type Side } from "../../src/domain.js";
+import { quotedTops } from "../../src/adapters/polymarket/wire.js";
 
 type Top = { bid: number | null; ask: number | null };
 type Tick = { at: number; start: number; up: Top | null; down: Top | null; twap: { value: number; ts: number } | null; chainlink: { value: number; ts: number } | null };
@@ -40,9 +41,10 @@ const twapBySec = new Map<number, number>();
 
 const market = (slug: string, t: Tick | null, closed: boolean): DomainMarket => {
   const r = res[slug];
-  const side = (top: Top | null | undefined, id: string, label: string) => ({
-    tokenId: asTokenId(`${slug}:${id}`), outcomeLabel: label, mid: top?.bid != null && top?.ask != null ? (top.bid + top.ask) / 2 : 0.5,
-    bestBid: top?.bid ?? null, bestAsk: top?.ask ?? null, spread: top?.bid != null && top?.ask != null ? top.ask - top.bid : null, lastTrade: null,
+  const own = (top: Top | null | undefined) => ({ bestBid: top?.bid ?? null, bestAsk: top?.ask ?? null });
+  const tops = quotedTops(own(t?.up), own(t?.down));
+  const side = (top: Top | null | undefined, s: Side, label: string) => ({
+    tokenId: asTokenId(`${slug}:${s.toLowerCase()}`), outcomeLabel: label, ...tops[s], lastTrade: null,
     bids: top?.bid != null ? [{ price: top.bid, size: RECORDED_TOP_SIZE }] : [],
     asks: top?.ask != null ? [{ price: top.ask, size: RECORDED_TOP_SIZE }] : [],
   });
@@ -50,7 +52,7 @@ const market = (slug: string, t: Tick | null, closed: boolean): DomainMarket => 
     eventSlug: slug, question: slug, conditionId: slug, endsAt: null, volume24hUsd: 0, closed, active: !closed,
     outcomePrices: closed && r?.outcomePrices ? { UP: r.outcomePrices[0], DOWN: r.outcomePrices[1] } : null,
     feeRate: r?.feeRate ?? null, priceToBeat: null, finalPrice: closed ? r?.finalPrice ?? null : null,
-    bySide: { UP: side(t?.up, "up", "Up"), DOWN: side(t?.down, "down", "Down") },
+    bySide: { UP: side(t?.up, "UP", "Up"), DOWN: side(t?.down, "DOWN", "Down") },
   };
 };
 const src: MarketSource = {

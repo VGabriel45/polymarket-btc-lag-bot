@@ -51,12 +51,12 @@ export function meter(
 /** Confidence bar with a gate marker at threshold. */
 export function gateBar(
   conf: number,
-  threshold: number,
+  threshold: number | null,
   width: number,
 ): string {
   const w = Math.max(8, Math.floor(width));
   const filled = Math.max(0, Math.min(w, Math.round(clamp01(conf) * w)));
-  const gate = Math.max(0, Math.min(w - 1, Math.round(clamp01(threshold) * w)));
+  const gate = threshold == null ? -1 : Math.max(0, Math.min(w - 1, Math.round(clamp01(threshold) * w)));
   let out = "";
   for (let i = 0; i < w; i++) {
     if (i === gate) out += "┃";
@@ -177,22 +177,20 @@ export function oddsDuel(
 export function depthBook(args: {
   bid: number | null;
   ask: number | null;
-  mid: number;
+  mid: number | null;
   barWidth?: number;
 }): AsciiBlock {
   const bw = args.barWidth ?? 12;
-  const mid = args.mid;
-  const ask = args.ask ?? Math.min(0.99, mid + 0.01);
-  const bid = args.bid ?? Math.max(0.01, mid - 0.01);
-  const ask2 = Math.min(0.99, ask + 0.015);
-  const bid2 = Math.max(0.01, bid - 0.015);
+  const px = (v: number | null) => (v == null ? "  —  " : v.toFixed(3));
+  const ask2 = args.ask == null ? null : Math.min(0.99, args.ask + 0.015);
+  const bid2 = args.bid == null ? null : Math.max(0.01, args.bid - 0.015);
   const bar = (n: number) => "█".repeat(Math.max(1, Math.round(n * bw)));
   return [
-    `ASK  ${ask2.toFixed(3)}  ${bar(0.35)}`,
-    `ASK  ${ask.toFixed(3)}  ${bar(0.7)}`,
-    `MID  ${mid.toFixed(3)}  ◄`,
-    `BID  ${bid.toFixed(3)}  ${bar(0.7)}`,
-    `BID  ${bid2.toFixed(3)}  ${bar(0.35)}`,
+    `ASK  ${px(ask2)}  ${bar(0.35)}`,
+    `ASK  ${px(args.ask)}  ${bar(0.7)}`,
+    `MID  ${px(args.mid)}  ◄`,
+    `BID  ${px(args.bid)}  ${bar(0.7)}`,
+    `BID  ${px(bid2)}  ${bar(0.35)}`,
   ];
 }
 

@@ -53,10 +53,9 @@ export function equityUsd(cash: number, book: Book, mark: (l: OpenLot) => number
   return cash + openLots(book).reduce((s, l) => s + l.shares * (mark(l) ?? l.entryPrice), 0);
 }
 
-/** What a share of `side` could be sold for now: the best bid, or mid when the bid is a stub far from it. */
-export function markPrice(market: DomainMarket, side: Side): number {
-  const q = market.bySide[side];
-  return q.bestBid != null && Math.abs(q.bestBid - q.mid) <= 0.25 ? q.bestBid : q.mid;
+/** What a share of `side` could be sold for now: the best bid; null when nobody bids. */
+export function markPrice(market: DomainMarket, side: Side): number | null {
+  return market.bySide[side].bestBid;
 }
 
 /** Allocate the next lot id of a window. Ids are never reused, so a persisted id is never sent twice. */

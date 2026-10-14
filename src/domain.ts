@@ -40,7 +40,9 @@ export type DomainMarket = {
     {
       tokenId: TokenId;
       outcomeLabel: string;
-      mid: number;
+      /** (bestBid + bestAsk) / 2 of the live book; null unless both are priced. */
+      mid: number | null;
+      /** Own book top, else the complement token's (1 - opposite ask / bid). */
       bestBid: number | null;
       bestAsk: number | null;
       spread: number | null;
@@ -96,6 +98,7 @@ export type ReasonCode =
   | "OPENED"
   | "NO_EDGE"
   | "NO_ASKS"
+  | "NO_TWO_SIDED_BOOK"
   | "NO_FEE_SCHEDULE"
   | "OUT_OF_TIME_RANGE"
   | "KILL_SWITCH"
@@ -230,8 +233,8 @@ export type TickSnapshot = {
   market: {
     slug: string;
     question: string;
-    upMid: number;
-    downMid: number;
+    upMid: number | null;
+    downMid: number | null;
     upBid: number | null;
     upAsk: number | null;
     downBid: number | null;
