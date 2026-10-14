@@ -81,9 +81,11 @@ export function planTrades(x: PlanInput): Plan {
   const closes: TradeIntent[] = [];
   const stillOpen: OpenLot[] = [];
   for (const lot of x.openLots) {
+    const top = bids[lot.side][0]?.price;
+    const stopped = r.stopLossPct > 0 && top != null && top <= lot.entryPrice * (1 - r.stopLossPct);
     const w = x.inDoubt.includes(lot.id)
       ? null
-      : walkLevels(bids[lot.side], { rate, maxShares: lot.shares, take: (px) => evSellAt(lot.side, px) > r.exitEdge });
+      : walkLevels(bids[lot.side], { rate, maxShares: lot.shares, take: (px) => stopped || evSellAt(lot.side, px) > r.exitEdge });
     const full = w != null && w.shares >= lot.shares;
     if (!w || (!full && w.notionalUsd - w.feeUsd < r.minTradeUsd)) {
       stillOpen.push(lot);
@@ -94,7 +96,9 @@ export function planTrades(x: PlanInput): Plan {
     const ev = (w.notionalUsd - w.feeUsd) / w.shares - pOf(lot.side);
     closes.push({
       kind: "CLOSE", lotId: lot.id, shares: w.shares, price: w.worstPrice, ev,
-      why: `SELL ${lot.side} ${w.shares}/${lot.shares} @${w.vwap.toFixed(3)}: bid-fee beats hold p=${pOf(lot.side).toFixed(3)} by ${ev.toFixed(3)}`,
+      why: stopped
+        ? `STOP ${lot.side} ${w.shares}/${lot.shares} @${w.vwap.toFixed(3)}: bid ${top!.toFixed(3)} <= entry ${lot.entryPrice.toFixed(3)} - ${r.stopLossPct * 100}%`
+        : `SELL ${lot.side} ${w.shares}/${lot.shares} @${w.vwap.toFixed(3)}: bid-fee beats hold p=${pOf(lot.side).toFixed(3)} by ${ev.toFixed(3)}`,
     });
   }
   const done = (reason: Reason, open?: TradeIntent): Plan => ({ intents: open ? [...closes, open] : closes, reason, evBuy });

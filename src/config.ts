@@ -18,6 +18,7 @@ export type EnvBag = {
   TICK_MS?: string;
   MIN_EDGE?: string;
   EXIT_EDGE?: string;
+  STOP_LOSS_PCT?: string;
   MIN_SECONDS_TO_ENTER?: string;
   MAX_SECONDS_TO_ENTER?: string;
   MAX_ENTRIES_PER_WINDOW?: string;
@@ -106,6 +107,7 @@ export function loadConfig(env: NodeJS.ProcessEnv | EnvBag, opts: LoadConfigOpti
     rules: o.rules ?? {
       minEdge: num(e.MIN_EDGE, cal.minEdge),
       exitEdge: num(e.EXIT_EDGE, 0.02),
+      stopLossPct: num(e.STOP_LOSS_PCT, 0),
       minSecondsToEnter: num(e.MIN_SECONDS_TO_ENTER, cal.minSecondsToEnter),
       maxSecondsToEnter: num(e.MAX_SECONDS_TO_ENTER, cal.maxSecondsToEnter),
       maxEntriesPerWindow: num(e.MAX_ENTRIES_PER_WINDOW, 6),

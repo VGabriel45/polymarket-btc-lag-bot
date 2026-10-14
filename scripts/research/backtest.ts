@@ -389,7 +389,7 @@ if (base.points.length) {
   };
   results.frozenCalibration = cal;
   L.push("", "## Frozen live calibration (train only)", "", "```json", JSON.stringify(cal, null, 1), "```");
-  if (WRITE_CAL) writeFileSync(CALIBRATION_PATH.replace("/dist/", "/src/"), JSON.stringify(cal, null, 2) + "\n");
+  if (WRITE_CAL) writeFileSync(opt("--calibration-out", CALIBRATION_PATH.replace("/dist/", "/src/")), JSON.stringify(cal, null, 2) + "\n");
 }
 
 L.push("", `Jev spend so far (all research runs): $${spentUsd().toFixed(4)} at $0.042 per 1M tokens.`);

@@ -128,6 +128,8 @@ export type TradeRules = {
   minEdge: number;
   /** Close when (bid - fee) beats the expected hold value by more than this, per share. */
   exitEdge: number;
+  /** Sell a lot at any bid once the best bid is this fraction below its entry price; 0 disables. */
+  stopLossPct: number;
   minSecondsToEnter: number;
   maxSecondsToEnter: number;
   maxEntriesPerWindow: number;

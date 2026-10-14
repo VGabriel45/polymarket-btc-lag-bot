@@ -46,7 +46,7 @@ function setup(o: { exec?: OrderExecutor; dir?: string; judge?: Judge | null } =
   const cfg: SessionConfig & { calibration: CalibrationFile } = {
     calibration: CAL, polymarket: src, feed, judge: o.judge ?? null, pen: { async record() {} },
     rules: {
-      minEdge: 0.02, exitEdge: 0.02, minSecondsToEnter: 20, maxSecondsToEnter: 280, maxEntriesPerWindow: 6, maxWindowSpendUsd: 3000,
+      minEdge: 0.02, exitEdge: 0.02, stopLossPct: 0, minSecondsToEnter: 20, maxSecondsToEnter: 280, maxEntriesPerWindow: 6, maxWindowSpendUsd: 3000,
       entryCooldownSec: 5, kellyFraction: 0.25, minTradeUsd: 100, maxTradeUsd: 1000, dataSuspectVeto: 0.7,
     },
     startingBalanceUsd: 10_000, jevEveryMs: 10_000, tickMs: 1000,

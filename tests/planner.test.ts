@@ -8,7 +8,7 @@ import { mkMarket } from "./helpers.js";
 const NOW = 1_790_000_150_000;
 const SLUG = "btc-updown-5m-1790000000";
 const RULES: TradeRules = {
-  minEdge: 0.02, exitEdge: 0.02, minSecondsToEnter: 20, maxSecondsToEnter: 280, maxEntriesPerWindow: 6, maxWindowSpendUsd: 3000,
+  minEdge: 0.02, exitEdge: 0.02, stopLossPct: 0, minSecondsToEnter: 20, maxSecondsToEnter: 280, maxEntriesPerWindow: 6, maxWindowSpendUsd: 3000,
   entryCooldownSec: 5, kellyFraction: 0.25, minTradeUsd: 100, maxTradeUsd: 1000, dataSuspectVeto: 0.7,
 };
 const fee = (px: number) => 0.07 * px * (1 - px);
@@ -159,4 +159,20 @@ test("CLOB /book rows are sorted best first with sizes", () => {
   const b = bookLevels({ bids: [{ price: "0.01", size: "900" }, { price: "0.55", size: "12.5" }], asks: [{ price: "0.99", size: "5" }, { price: "0.57", size: "40" }] });
   assert.deepEqual(b.bids, [{ price: 0.55, size: 12.5 }, { price: 0.01, size: 900 }]);
   assert.deepEqual(b.asks, [{ price: 0.57, size: 40 }, { price: 0.99, size: 5 }]);
+});
+
+test("stop-loss sells a lot whose bid fell STOP_LOSS_PCT below entry even when holding is worth more; off holds it", () => {
+  // UP lot bought at 0.60; bid now 0.39 (35% below). p_UP 0.45 says holding (0.45) beats selling (0.39 - fee).
+  const market = mkMarket({ upAsk: 0.4, downAsk: 0.61, bids: { UP: [{ price: 0.39, size: 5000 }] } });
+  const base = { market, pFinalUp: 0.45, fairPUp: 0.45, openLots: [lot(1, "UP", 200, 0.6)] };
+  const off = planTrades(input(base));
+  assert.equal(closes(off).length, 0);
+  const on = planTrades(input({ ...base, rules: { ...RULES, stopLossPct: 0.3 } }));
+  const [c] = closes(on);
+  assert.ok(c && c.kind === "CLOSE");
+  assert.equal(c.shares, 200);
+  assert.equal(c.price, 0.39);
+  assert.match(c.why, /^STOP UP/);
+  const notYet = planTrades(input({ ...base, rules: { ...RULES, stopLossPct: 0.4 } }));
+  assert.equal(closes(notYet).length, 0);
 });

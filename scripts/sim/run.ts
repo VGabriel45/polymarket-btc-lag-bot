@@ -57,7 +57,7 @@ const viewSec = numOpt("--view-sec", VIEW_SEC);
 const historyDir = resolve(opt("--history") ?? "data/history");
 const outDir = resolve(opt("--out") ?? `data/sim/${new Date().toISOString().replace(/[:.]/g, "-")}`);
 
-const cal = loadCalibration();
+const cal = loadCalibration(opt("--calibration") ? resolve(opt("--calibration")!) : undefined);
 const train = trainRange(cal);
 const { tapes, skipped } = loadTapes(historyDir, fromSec, toSec);
 if (!tapes.length) throw new Error(`no usable windows in ${historyDir} for ${iso(fromSec)}..${iso(toSec)} (skipped ${JSON.stringify(skipped)})`);
