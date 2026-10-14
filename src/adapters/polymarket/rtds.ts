@@ -9,6 +9,8 @@ export type Print = { value: number; tsMs: number; rxMs: number };
 
 const RTDS_URL = "wss://ws-live-data.polymarket.com";
 const PING_MS = 5_000;
+/** Reconnect when no price has arrived for this long (a socket can stay open but go silent). */
+const SILENT_MS = 15_000;
 const KEEP_SEC = 900;
 
 /** Strict parse of one RTDS message for btc/usd. Timestamps must be epoch ms. */
@@ -31,6 +33,8 @@ export class RtdsFeed {
   private ws: WebSocket | null = null;
   private ping: ReturnType<typeof setInterval> | null = null;
   private reconnect: ReturnType<typeof setTimeout> | null = null;
+  private watchdog: ReturnType<typeof setInterval> | null = null;
+  private lastPrintMs = 0;
   private stopped = true;
   private twap: Print | null = null;
   private spot: Print | null = null;
@@ -42,12 +46,21 @@ export class RtdsFeed {
   start(): void {
     this.stopped = false;
     this.connect();
+    this.watchdog ??= setInterval(() => {
+      if (this.stopped || Date.now() - this.lastPrintMs < SILENT_MS) return;
+      this.teardown();
+      if (this.reconnect) clearTimeout(this.reconnect);
+      this.reconnect = null;
+      this.connect();
+    }, PING_MS);
   }
 
   stop(): void {
     this.stopped = true;
     if (this.reconnect) clearTimeout(this.reconnect);
     this.reconnect = null;
+    if (this.watchdog) clearInterval(this.watchdog);
+    this.watchdog = null;
     this.teardown();
   }
 
@@ -108,6 +121,7 @@ export class RtdsFeed {
 
   private connect(): void {
     if (this.stopped) return;
+    this.lastPrintMs = Date.now();
     let ws: WebSocket;
     try {
       ws = new WebSocket(RTDS_URL);
@@ -145,10 +159,14 @@ export class RtdsFeed {
       }
       for (const c of Array.isArray(parsed) ? parsed : [parsed]) {
         const m = parseRtds(c);
-        if (m) this.ingest(m);
+        if (m) {
+          this.lastPrintMs = Date.now();
+          this.ingest(m);
+        }
       }
     });
     ws.addEventListener("close", () => {
+      if (this.ws !== ws) return;
       this.teardown();
       if (!this.stopped) this.reconnect = setTimeout(() => this.connect(), 2_000);
     });
