@@ -24,13 +24,25 @@ the start second, and otherwise does not trade.
    `data_suspect` (Noul). 4s timeout, no retries; on failure the bot falls back to the fair+mid calibrator.
 3. **Calibrator** (`src/edge/calibration.ts`, weights in `src/edge/calibration.json`): logistic regression on
    logit(fair), logit(mid) and (optionally) Jev's answers, fitted on train windows only.
-4. **Gate** (`src/policy.ts`): buy the side with `p_final - ask - fee > MIN_EDGE`, fee = `shares * rate * p * (1-p)`
-   with `rate` from the market's Gamma `feeSchedule` (no fee schedule, no trade). At most one entry per window,
-   **held to resolution** (no scalping: a round trip pays two fees plus the spread).
-5. **Safety** (`src/session.ts`, `src/risk.ts`): the window is marked "attempted" on disk *before* an order is sent
-   (no double-buys across errors or restarts); positions stay open until Gamma resolves them; kill switches on daily
-   loss, consecutive losses, open exposure and order errors; stale Chainlink (>5s by payload timestamp) or book blocks
-   entries; live mode refuses fixtures or injected judges/executors and reconciles exchange balances after an order error.
+4. **Planner** (`src/policy.ts`, pure): a window holds several **lots**. With fee = `rate * x * (1-x)` per share
+   (`rate` from the market's Gamma `feeSchedule`; no fee schedule, no trade):
+   - close a lot while `bid - fee(bid) - p_final > EXIT_EDGE` (selling beats holding), walking the bids level by
+     level; a close can be partial;
+   - then open at most one lot on the side with `p_final - ask - fee(ask) > MIN_EDGE`, if the entry cap, cooldown,
+     window spend, exposure, time range, kill switches and Jev's `data_suspect` allow it and no lot is open on the
+     other side. The stake is fractional Kelly on the paper bankroll, clamped to `[MIN_TRADE_USD, MAX_TRADE_USD]`,
+     and the buy walks the asks only while the marginal edge holds (`THIN_BOOK` below `MIN_TRADE_USD`).
+   Lots still open at window end are held to resolution.
+5. **Safety** (`src/session.ts`, `src/book.ts`, `src/risk.ts`): each lot id is allocated and its order written to
+   `positions.json` as "in doubt" *before* it is sent, so no lot id is ever sent twice across errors or restarts and an
+   in-doubt order blocks new opens in its window; lots wait for Gamma's resolution; kill switches on daily loss,
+   consecutive losing records, open exposure and order errors block opens (closes stay allowed); stale Chainlink (>5s
+   by payload timestamp) or book blocks trading; Jev runs in the background and never delays a tick; live mode refuses
+   fixtures, injected judges/executors and a missing `STARTING_BALANCE_USD`, and adopts exchange balances after an
+   order error.
+6. **Bankroll**: cash is derived, `STARTING_BALANCE_USD + ledger PnL - cost of open lots`; equity adds open lots at
+   the bid. The ledger (`pnl-v2.jsonl`) has one fee-inclusive record per closed lot slice (`close` or `settle`);
+   `npm run windows` summarizes entries, exits, settled lots and PnL per window.
 
 ## Run
 

@@ -19,6 +19,11 @@ const Y = "yellow" as const;
 const R = "red" as const;
 const RB = "redBright" as const;
 const WINDOW_SEC = 300;
+const LOT_ROWS = 3;
+
+function signedUsd(v: number): string {
+  return `${v >= 0 ? "+" : "-"}$${Math.abs(v).toFixed(2)}`;
+}
 
 function hhmmss(iso: string): string {
   try {
@@ -383,16 +388,37 @@ export function DecisionPanel({ snap, minEdge }: { snap: TickSnapshot; minEdge: 
 }
 
 export function PositionPanel({ snap }: { snap: TickSnapshot }): React.ReactElement {
-  const open = snap.lots.open.length > 0;
+  const lots = snap.lots.open;
+  const m = snap.market;
+  // Three lot rows always, so the box keeps its height as lots come and go.
+  const shown = lots.length > LOT_ROWS ? lots.slice(0, LOT_ROWS - 1) : lots;
+  const rows: Array<{ text: string; color: string }> = shown.map((l) => {
+    const bid = l.side === "UP" ? m?.upBid : m?.downBid;
+    const pnl = bid != null ? l.shares * (bid - l.entryPrice) - l.entryFeeUsd : null;
+    return {
+      text: `#${l.id.split(":").pop()} ${l.side.padEnd(4)} ${l.shares.toFixed(1)}@${l.entryPrice.toFixed(3)}→${bid?.toFixed(3) ?? "—"} ${pnl != null ? signedUsd(pnl) : ""}`,
+      color: pnl == null || pnl >= 0 ? GB : RB,
+    };
+  });
+  if (lots.length > LOT_ROWS) rows.push({ text: `… +${lots.length - shown.length} more lots`, color: G });
+  if (!lots.length) rows.push({ text: "FLAT this window", color: G });
+  while (rows.length < LOT_ROWS) rows.push({ text: " ", color: G });
   return (
-    <Box flexDirection="column" borderStyle="double" borderColor={open ? GB : G} paddingX={1} width={42}>
+    <Box flexDirection="column" borderStyle="double" borderColor={lots.length ? GB : G} paddingX={1} width={42}>
       <Text color={G} bold>
-        CURRENT POSITION
+        CURRENT POSITION <Text dimColor>{lots.length} open · {snap.lots.closed.length} closed</Text>
       </Text>
-      <Text color={open ? GB : G}>Open lots this window: {snap.lots.open.length}</Text>
-      <Text color={G}>Awaiting resolution: {snap.lots.pending.length}</Text>
+      {rows.map((r, i) => (
+        <Text key={i} color={r.color}>
+          {r.text.slice(0, 38)}
+        </Text>
+      ))}
+      <Text color={snap.windowRealizedUsd >= 0 ? GB : RB}>Window realized {signedUsd(snap.windowRealizedUsd)}</Text>
+      <Text color={G}>
+        Cash ${snap.cashUsd.toFixed(2)} · Equity ${snap.equityUsd.toFixed(2)}
+      </Text>
       <Text color={snap.cumulativePnLUsd >= 0 ? GB : RB} bold>
-        Settled PnL (after fees): {snap.cumulativePnLUsd >= 0 ? "+" : ""}${snap.cumulativePnLUsd.toFixed(2)}
+        Ledger PnL {signedUsd(snap.cumulativePnLUsd)} · awaiting {snap.lots.pending.length}
       </Text>
       {snap.riskHalt ? <Text color={R} bold>KILL SWITCH: {snap.riskHalt}</Text> : null}
     </Box>
@@ -475,7 +501,7 @@ export function DecisionsTable({
         RECENT DECISIONS
       </Text>
       <Text color={G} dimColor>
-        {"TIME     TICK  DECISION  CONF   ACTION"}
+        {"TIME     TICK  DECISION  DETAIL"}
       </Text>
       {rows.length === 0 ? (
         <Text color={G} dimColor>
@@ -483,9 +509,12 @@ export function DecisionsTable({
         </Text>
       ) : (
         rows.map((d, i) => (
-          <Text key={`${d.tickId}-${i}`} color={G} dimColor>
-            {hhmmss(d.at)}  #{String(d.tickId).padStart(3, "0")}  {d.kind.padEnd(8)}{" "}
-            {d.conf != null ? d.conf.toFixed(3) : "  —  "}  {d.summary.slice(0, 28)}
+          <Text
+            key={`${d.tickId}-${i}`}
+            color={d.kind === "ENTER" ? GB : d.kind === "EXIT" ? RB : G}
+            dimColor={d.kind === "WAIT"}
+          >
+            {hhmmss(d.at)}  #{String(d.tickId).padStart(3, "0")}  {d.kind.padEnd(8)}  {d.summary.slice(0, 26)}
           </Text>
         ))
       )}
