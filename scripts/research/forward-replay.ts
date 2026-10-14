@@ -9,6 +9,7 @@
  */
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { loadDotEnv } from "../../src/loadEnv.js";
+import { loadConfig } from "../../src/config.js";
 import { WindowSession } from "../../src/session.js";
 import { loadCalibration } from "../../src/edge/calibration.js";
 import { typeSafeJudge } from "../../src/adapters/jev/typesafe.js";
@@ -85,12 +86,11 @@ rmSync(dir, { recursive: true, force: true });
 mkdirSync(dir, { recursive: true });
 const key = process.env.TYPESAFE_API_KEY?.trim();
 const judge = !NO_JEV && key && cal.wFairMidJev ? typeSafeJudge({ apiKey: key, model: "jev-1.13.0" }) : null;
-const session = new WindowSession({
-  calibration: cal, polymarket: src, feed, judge, pen: { async record() {} }, betUsd: 1, minEdge: cal.minEdge,
-  minSecondsToEnter: cal.minSecondsToEnter, maxSecondsToEnter: cal.maxSecondsToEnter, jevEveryMs: 10_000, tickMs: 2000,
-  pnlPath: `${dir}/pnl.jsonl`, liveTrading: false, executor: dryExecutor(), risk: { maxDailyLossUsd: 5, maxConsecutiveLosses: 6, maxOpenExposureUsd: 5 },
-  now: () => clock,
-});
+// Default rules and limits (an empty env), so the replay does not depend on the local .env.
+const session = new WindowSession(loadConfig({}, {
+  forceDry: true, calibration: cal,
+  overrides: { polymarket: src, feed, judge, pen: { async record() {} }, executor: dryExecutor(), tickMs: 2000, pnlPath: `${dir}/pnl.jsonl`, now: () => clock },
+}));
 await session.init();
 console.error(`[forward] ${ticks.length} ticks ${new Date(ticks[0]!.at).toISOString()} .. ${new Date(ticks[ticks.length - 1]!.at).toISOString()} jev=${judge ? "on" : "off"} cal=${cal.fittedAt}`);
 for (const t of ticks) {
@@ -99,9 +99,9 @@ for (const t of ticks) {
   if (t.chainlink) spotBySec.set(Math.floor(t.chainlink.ts / 1000), t.chainlink.value);
   if (t.twap) twapBySec.set(Math.floor(t.twap.ts / 1000), t.twap.value);
   const snap = await session.tick();
-  if (snap.action.kind !== "ABSTAIN" || snap.tickId % 15 === 0) console.log(headlessLine(snap));
+  if (snap.fills.length || snap.tickId % 15 === 0) console.log(headlessLine(snap));
 }
-// let pending positions resolve (no book any more -> no new entries)
+// let pending lots resolve (no book any more -> no new entries)
 cur = { ...cur, up: null, down: null, chainlink: null };
 for (let k = 1; k <= 60; k++) { clock += 5_000; await session.tick(); }
 session.stop();

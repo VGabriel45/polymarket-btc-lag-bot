@@ -1,33 +1,34 @@
-import type { DomainMarket, IsoTime, OrderExecutor, Position, TradeAction } from "../domain.js";
-import { takerFeePerShare } from "../edge/settle.js";
+import type { BookLevel, DomainMarket, Fill, IntendedOrder, OrderExecutor } from "../domain.js";
+import { consumeLevels, walkLevels } from "../depth.js";
 
-/** Position for a filled BUY, with the taker fee from the market's feeSchedule. */
-export function positionFromFill(
-  action: Extract<TradeAction, { kind: "ENTER" }>,
-  market: DomainMarket,
-  at: IsoTime,
-  fill: { price: number; size: number },
-): Position {
-  return {
-    kind: "open",
-    side: action.side,
-    tokenId: action.order.tokenId,
-    size: fill.size,
-    entryPrice: fill.price,
-    feeUsd: fill.size * takerFeePerShare(fill.price, market.feeRate ?? 0),
-    openedAt: at,
-    slug: market.eventSlug,
+/**
+ * Paper executor. Buys walk the asks and sells walk the bids of the market snapshot the order was planned on
+ * (VWAP, taker fee per level), never past the order's limit price. Liquidity taken from a snapshot stays taken,
+ * so two orders on one snapshot cannot both fill against the same level. Never touches the exchange.
+ */
+export function dryExecutor(): OrderExecutor {
+  const left = new WeakMap<DomainMarket, Map<string, BookLevel[]>>();
+  const fill = (order: IntendedOrder, market: DomainMarket): Fill | null => {
+    const bookSide = order.side === "BUY" ? "asks" : "bids";
+    const key = `${order.outcome}:${bookSide}`;
+    const taken = left.get(market) ?? new Map<string, BookLevel[]>();
+    left.set(market, taken);
+    const levels = taken.get(key) ?? [...market.bySide[order.outcome][bookSide]];
+    const w = walkLevels(levels, {
+      rate: market.feeRate ?? 0,
+      maxShares: order.size,
+      take: (px) => (order.side === "BUY" ? px <= order.price + 1e-9 : px >= order.price - 1e-9),
+    });
+    if (!w) return null;
+    taken.set(key, consumeLevels(levels, w.legs));
+    return { price: w.vwap, shares: w.shares, feeUsd: w.feeUsd };
   };
-}
-
-/** Paper executor: fills the whole order at the quoted ask plus optional slippage. Never touches the exchange. */
-export function dryExecutor(opts: { slippage?: number } = {}): OrderExecutor {
-  const slip = opts.slippage ?? 0;
   return {
-    async buy(action, market, at) {
-      const price = Math.min(0.99, action.order.price + slip);
-      const order = { ...action.order, price };
-      return { position: positionFromFill(action, market, at, { price, size: order.size }), orders: [order] };
+    async buy(order, market) {
+      return fill(order, market);
+    },
+    async sell(order, market) {
+      return fill(order, market);
     },
   };
 }

@@ -1,6 +1,6 @@
 import React from "react";
 import { Box, Text } from "ink";
-import type { TickSnapshot, TradeAction } from "../domain.js";
+import type { TickSnapshot } from "../domain.js";
 import {
   bigText,
   chartGrid,
@@ -32,23 +32,17 @@ function utcNow(): string {
   return new Date().toISOString().slice(11, 19) + " UTC";
 }
 
-function actionTitle(action: TradeAction): { color: string; hero: string; sub: string } {
-  switch (action.kind) {
-    case "ENTER":
-      return { color: GB, hero: `BUY ${action.side}`, sub: "ENTER (hold to resolution)" };
-    case "HOLD":
-      return { color: GB, hero: `HOLD ${action.side}`, sub: "AWAITING RESOLUTION" };
-    case "ABSTAIN":
-      return { color: Y, hero: "WAIT", sub: action.reason.code };
-  }
+function actionTitle(snap: TickSnapshot): { color: string; hero: string; sub: string } {
+  const sold = snap.fills.filter((f) => f.kind === "CLOSE");
+  const bought = snap.fills.find((f) => f.kind === "OPEN");
+  if (bought) return { color: GB, hero: `BUY ${bought.side}`, sub: sold.length ? `ENTER + ${sold.length} EXIT` : "ENTER" };
+  if (sold.length) return { color: RB, hero: "SELL", sub: `EXIT ${sold.length} LOT${sold.length > 1 ? "S" : ""}` };
+  if (snap.lots.open.length) return { color: GB, hero: `HOLD ${snap.lots.open[0]!.side}`, sub: snap.plan.reason.code };
+  return { color: Y, hero: "WAIT", sub: snap.plan.reason.code };
 }
 
-function actionWhy(action: TradeAction): string {
-  if (action.kind !== "ABSTAIN") return action.why;
-  const r = action.reason;
-  if (r.code === "NO_EDGE") return `NO EDGE ${r.side}: p_final=${r.pFinal.toFixed(3)} vs need ${r.need.toFixed(3)} (ask+fee+margin)`;
-  if (r.code === "MARKET_UNAVAILABLE") return r.message;
-  return r.detail;
+function actionWhy(snap: TickSnapshot): string {
+  return snap.plan.intents.map((i) => i.why).join(" | ") || snap.plan.reason.detail;
 }
 
 function healthLabel(h: { ok: boolean }): {
@@ -353,8 +347,8 @@ export function StatsRow({ snap }: { snap: TickSnapshot }): React.ReactElement {
 }
 
 export function DecisionPanel({ snap, minEdge }: { snap: TickSnapshot; minEdge: number }): React.ReactElement {
-  const title = actionTitle(snap.action);
-  const why = actionWhy(snap.action);
+  const title = actionTitle(snap);
+  const why = actionWhy(snap);
   const p = snap.pFinalUp;
   return (
     <Box flexDirection="column" borderStyle="double" borderColor={title.color} paddingX={1} width={58}>
@@ -389,33 +383,14 @@ export function DecisionPanel({ snap, minEdge }: { snap: TickSnapshot; minEdge: 
 }
 
 export function PositionPanel({ snap }: { snap: TickSnapshot }): React.ReactElement {
-  const p = snap.position;
-  const open = p.kind === "open";
+  const open = snap.lots.open.length > 0;
   return (
     <Box flexDirection="column" borderStyle="double" borderColor={open ? GB : G} paddingX={1} width={42}>
       <Text color={G} bold>
         CURRENT POSITION
       </Text>
-      {open ? (
-        <>
-          <Big text={p.side} color={GB} />
-          <Text color={GB} bold>
-            {p.side} x{p.size} @ {p.entryPrice.toFixed(3)} (fee ${p.feeUsd.toFixed(3)})
-          </Text>
-          <Text color={GB} bold>
-            Mark{" "}
-            {snap.unrealizedPnLUsd != null ? `${snap.unrealizedPnLUsd >= 0 ? "+" : ""}$${snap.unrealizedPnLUsd.toFixed(2)}` : "—"}
-          </Text>
-        </>
-      ) : (
-        <>
-          <Big text="FLAT" color={G} />
-          <Text color={G} dimColor>
-            No position this window
-          </Text>
-        </>
-      )}
-      <Text color={G}>Awaiting resolution: {snap.pending.length}</Text>
+      <Text color={open ? GB : G}>Open lots this window: {snap.lots.open.length}</Text>
+      <Text color={G}>Awaiting resolution: {snap.lots.pending.length}</Text>
       <Text color={snap.cumulativePnLUsd >= 0 ? GB : RB} bold>
         Settled PnL (after fees): {snap.cumulativePnLUsd >= 0 ? "+" : ""}${snap.cumulativePnLUsd.toFixed(2)}
       </Text>

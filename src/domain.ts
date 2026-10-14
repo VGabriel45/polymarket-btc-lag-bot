@@ -58,19 +58,6 @@ export type ActorHealth =
 
 export type WindowPhase = "awaiting_window" | "trading" | "settling";
 
-/** A bought position. It stays open until the market resolves; it is never marked flat on a timer. */
-export type OpenPosition = {
-  kind: "open";
-  side: Side;
-  tokenId: TokenId;
-  size: number;
-  entryPrice: number;
-  feeUsd: number;
-  openedAt: IsoTime;
-  slug: string;
-};
-export type Position = { kind: "flat" } | OpenPosition;
-
 export type LotId = string & { readonly __brand: "LotId" };
 export function lotIdOf(slug: string, n: number): LotId {
   return `${slug}:${n}` as LotId;
@@ -93,7 +80,7 @@ export type ClosedLot = LotFields & { kind: "closed"; exitPrice: number; exitFee
 export type Lot = OpenLot | ClosedLot;
 
 /** An order whose outcome is not recorded yet. Persisted before sending; its lot id is never sent again. */
-export type InDoubtOrder = { lotId: LotId; op: "OPEN" | "CLOSE"; side: Side; tokenId: TokenId; shares: number; price: number; at: IsoTime };
+export type InDoubtOrder = { lotId: LotId; slug: string; op: "OPEN" | "CLOSE"; side: Side; tokenId: TokenId; shares: number; price: number; at: IsoTime };
 
 /**
  * Everything the session owns about its trades: open lots of every window, closed slices of the current
@@ -159,36 +146,11 @@ export type IntendedOrder = {
   rationale: string;
 };
 
-export type AbstainReason =
-  | { code: "NO_EDGE"; side: Side; pFinal: number; ask: number; need: number }
-  | { code: "OUT_OF_TIME_RANGE"; detail: string }
-  | { code: "ALREADY_ENTERED"; detail: string }
-  | { code: "KILL_SWITCH"; detail: string }
-  | { code: "NO_PRICE_TO_BEAT"; detail: string }
-  | { code: "STALE_INPUTS"; detail: string }
-  | { code: "MARKET_UNAVAILABLE"; message: string }
-  | { code: "AWAITING_WINDOW"; detail: string }
-  | { code: "SETTLING"; detail: string };
+/** One ledger line per closed slice: sold early ("close", winner null) or paid out at resolution ("settle"). */
+export type PnLRecord = ClosedLot & { mode: "dry-run" | "live"; reason: "settle" | "close"; winner: Side | null };
 
-export type TradeAction =
-  | { kind: "ABSTAIN"; reason: AbstainReason }
-  | { kind: "ENTER"; side: Side; order: IntendedOrder; pFinal: number; evPerShare: number; why: string }
-  | { kind: "HOLD"; side: Side; why: string };
-
-export type PnLRecord = {
-  slug: string;
-  settledAt: IsoTime;
-  winner: Side | null;
-  positionSide: Side;
-  entryPrice: number;
-  /** 1 for a winning share, 0 for a losing one. */
-  exitPrice: number;
-  size: number;
-  feeUsd: number;
-  pnlUsd: number;
-  mode: "dry-run" | "live";
-  reason: "settle";
-};
+/** What an executor filled: shares at their VWAP, and the taker fee actually paid. */
+export type Fill = { price: number; shares: number; feeUsd: number };
 
 export type JudgeResult = { features: JevFeatures; inputTokens: number; outputTokens: number; ms: number };
 
@@ -216,9 +178,10 @@ export interface DryRunPen {
   tail?(limit?: number): ReadonlyArray<IntendedOrder>;
 }
 
+/** Orders carry a limit price: a fill is never worse than it. null = nothing filled. Throws on unknown state. */
 export type OrderExecutor = {
-  /** Buy for an ENTER. Returns the filled position (or flat when not filled). */
-  buy(action: Extract<TradeAction, { kind: "ENTER" }>, market: DomainMarket, at: IsoTime): Promise<{ position: Position; orders: IntendedOrder[] }>;
+  buy(order: IntendedOrder, market: DomainMarket, at: IsoTime): Promise<Fill | null>;
+  sell(order: IntendedOrder, market: DomainMarket, at: IsoTime): Promise<Fill | null>;
   /** Shares of a token held on the exchange (live only); null when unknown. */
   balanceOf?(tokenId: TokenId): Promise<number | null>;
 };
@@ -226,9 +189,9 @@ export type OrderExecutor = {
 export type RiskLimits = {
   /** Stop new entries once realized PnL for the UTC day is <= -maxDailyLossUsd. */
   maxDailyLossUsd: number;
-  /** Stop new entries after this many losing resolutions in a row. */
+  /** Stop new entries after this many losing ledger records in a row. */
   maxConsecutiveLosses: number;
-  /** Max USD cost of open + unresolved positions. */
+  /** Max USD cost of all open lots. */
   maxOpenExposureUsd: number;
 };
 
@@ -237,11 +200,9 @@ export type SessionConfig = {
   feed: SettlementFeed;
   judge: Judge | null;
   pen: DryRunPen;
-  betUsd: number;
-  /** Required expected profit per share after fee, over the ask. */
-  minEdge: number;
-  minSecondsToEnter: number;
-  maxSecondsToEnter: number;
+  rules: TradeRules;
+  /** Bankroll the derived cash starts from. */
+  startingBalanceUsd: number;
   /** Min ms between Jev calls inside one window. */
   jevEveryMs: number;
   tickMs: number;
@@ -253,16 +214,19 @@ export type SessionConfig = {
   now: () => number;
 };
 
-export type PnLSummary = { count: number; cumulativeUsd: number; last: PnLRecord | null };
-
 export type TickSnapshot = {
   tickId: number;
   at: IsoTime;
   phase: WindowPhase;
   secondsRemaining: number | null;
-  position: Position;
-  pending: ReadonlyArray<OpenPosition>;
-  action: TradeAction;
+  /** open/closed: this window. pending: lots of finished windows awaiting Gamma resolution. */
+  lots: { open: ReadonlyArray<OpenLot>; closed: ReadonlyArray<ClosedLot>; pending: ReadonlyArray<OpenLot> };
+  plan: Plan;
+  /** Fills recorded this tick, in execution order. */
+  fills: ReadonlyArray<{ kind: "OPEN" | "CLOSE"; lotId: LotId; side: Side; fill: Fill }>;
+  cashUsd: number;
+  equityUsd: number;
+  windowRealizedUsd: number;
   market: {
     slug: string;
     question: string;

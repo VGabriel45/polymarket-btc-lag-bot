@@ -1,4 +1,4 @@
-import type { IsoTime, Side, TradeAction } from "./domain.js";
+import type { IsoTime, Plan, Side, TickSnapshot } from "./domain.js";
 import { nowIso } from "./domain.js";
 
 export type ActivityChannel =
@@ -76,29 +76,31 @@ export class TraceRing {
   }
 }
 
-export function voiceLine(action: TradeAction): string {
-  if (action.kind !== "ABSTAIN") return `// ${action.why}`;
-  const r = action.reason;
-  switch (r.code) {
-    case "NO_EDGE":
-      return `// NO EDGE ${r.side}: p=${r.pFinal.toFixed(3)} need >${r.need.toFixed(3)} (ask ${r.ask.toFixed(3)} + fee + margin).`;
-    case "MARKET_UNAVAILABLE":
-      return `// MARKET: ${r.message.slice(0, 60)}`;
-    default:
-      return `// ${r.code}: ${r.detail.slice(0, 60)}`;
-  }
+type TickFill = TickSnapshot["fills"][number];
+
+export function voiceLine(plan: Plan, fills: ReadonlyArray<TickFill>): string {
+  if (fills.length)
+    return `// ${fills.map((f) => `${f.kind === "OPEN" ? "BOUGHT" : "SOLD"} ${f.side} ${f.fill.shares}@${f.fill.price.toFixed(3)}`).join(", ")}`;
+  return `// ${plan.reason.code}: ${plan.reason.detail.slice(0, 60)}`;
 }
 
-export function summarizeAction(action: TradeAction): { kind: string; summary: string; conf?: number; side?: Side } {
-  switch (action.kind) {
-    case "ENTER":
-      return { kind: "ENTER", summary: action.why.slice(0, 72), conf: action.pFinal, side: action.side };
-    case "HOLD":
-      return { kind: "HOLD", summary: action.why.slice(0, 72), side: action.side };
-    case "ABSTAIN": {
-      const r = action.reason;
-      if (r.code === "NO_EDGE") return { kind: "ABSTAIN", summary: `no_edge ${r.side} p=${r.pFinal.toFixed(2)} ask=${r.ask.toFixed(2)}`, conf: r.pFinal, side: r.side };
-      return { kind: "ABSTAIN", summary: r.code.toLowerCase() };
-    }
-  }
+/**
+ * Decision-log rows for a tick: one ENTER/EXIT row per fill, otherwise a WAIT row only when the reason
+ * changed, so one-per-second waits do not push ENTER/EXIT rows out of the short log.
+ */
+export function summarizeTick(
+  plan: Plan,
+  fills: ReadonlyArray<TickFill>,
+  last: DecisionEntry | undefined,
+): Array<{ kind: string; summary: string; side?: Side }> {
+  if (fills.length)
+    return fills.map((f) => ({
+      kind: f.kind === "OPEN" ? "ENTER" : "EXIT",
+      summary: `${f.side} ${f.fill.shares}@${f.fill.price.toFixed(3)} #${f.lotId.split(":").pop()}`,
+      side: f.side,
+    }));
+  const summary = plan.reason.code.toLowerCase();
+  if (last?.kind === "WAIT" && last.summary === summary) return [];
+  return [{ kind: "WAIT", summary }];
 }
+

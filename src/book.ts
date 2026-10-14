@@ -1,4 +1,4 @@
-import type { Book, ClosedLot, InDoubtOrder, IsoTime, Lot, LotId, OpenLot, PnLRecord, Side } from "./domain.js";
+import type { Book, ClosedLot, DomainMarket, InDoubtOrder, IsoTime, Lot, LotId, OpenLot, PnLRecord, Side } from "./domain.js";
 import { lotIdOf } from "./domain.js";
 
 export type WindowStats = {
@@ -51,6 +51,12 @@ export function cashUsd(startingUsd: number, ledger: ReadonlyArray<PnLRecord>, b
 /** Cash plus open lots at `mark` (null mark = carried at entry price, e.g. a finished window awaiting Gamma). */
 export function equityUsd(cash: number, book: Book, mark: (l: OpenLot) => number | null): number {
   return cash + openLots(book).reduce((s, l) => s + l.shares * (mark(l) ?? l.entryPrice), 0);
+}
+
+/** What a share of `side` could be sold for now: the best bid, or mid when the bid is a stub far from it. */
+export function markPrice(market: DomainMarket, side: Side): number {
+  const q = market.bySide[side];
+  return q.bestBid != null && Math.abs(q.bestBid - q.mid) <= 0.25 ? q.bestBid : q.mid;
 }
 
 /** Allocate the next lot id of a window. Ids are never reused, so a persisted id is never sent twice. */

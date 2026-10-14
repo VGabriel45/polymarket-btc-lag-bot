@@ -1,32 +1,27 @@
 import { appendFile, mkdir } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import type { IsoTime, OpenPosition, Side, TradeAction } from "../domain.js";
+import type { Fill, IsoTime, LotId, OpenLot, Plan, Side } from "../domain.js";
 import type { JevFeatures } from "../adapters/jev/questions.js";
 
-/** Why an entry was taken: the exact inputs to the gate. */
-export type EntryContext = {
+/** Why a trade was taken: the exact inputs to the planner, and the planned edge per share. */
+export type DecisionContext = {
   state: Record<string, unknown>;
   fairPUp: number;
   midUp: number;
   pFinalUp: number;
+  ev: number;
   usedJev: boolean;
   jev: JevFeatures | null;
   beatSource: string;
 };
 
-export type TradeJournalEntry = {
-  kind: "entry" | "settle";
-  at: IsoTime;
-  slug: string;
-  side: Side;
-  size: number;
-  entryPrice: number;
-  feeUsd: number;
-  mode: "dry-run" | "live";
-  winner?: Side;
-  pnlUsd?: number;
-  context?: EntryContext;
-};
+type JournalBase = { at: IsoTime; lotId: LotId; slug: string; side: Side; shares: number; price: number; feeUsd: number; mode: "dry-run" | "live" };
+
+/** trades-v2.jsonl: one line per fill (entry, early exit) and per lot settled at resolution. */
+export type TradeJournalEntry =
+  | (JournalBase & { kind: "entry"; context: DecisionContext })
+  | (JournalBase & { kind: "exit"; entryPrice: number; pnlUsd: number; context: DecisionContext })
+  | (JournalBase & { kind: "settle"; entryPrice: number; pnlUsd: number; winner: Side; context: null });
 
 let chain: Promise<void> = Promise.resolve();
 function appendLine(path: string, obj: unknown): void {
@@ -47,6 +42,7 @@ export function appendTradeJournal(e: TradeJournalEntry, pnlPath: string): void 
   appendLine(resolve(dirname(resolve(pnlPath)), "trades-v2.jsonl"), e);
 }
 
+/** decisions-v2.jsonl: one line per tick. */
 export type DecisionLogEntry = {
   tickId: number;
   at: IsoTime;
@@ -54,8 +50,11 @@ export type DecisionLogEntry = {
   slug: string | null;
   secondsRemaining: number | null;
   mode: "dry-run" | "live";
-  position: OpenPosition | { kind: "flat" };
-  action: TradeAction;
+  plan: Plan;
+  fills: ReadonlyArray<{ kind: "OPEN" | "CLOSE"; lotId: LotId; side: Side; fill: Fill }>;
+  openLots: ReadonlyArray<OpenLot>;
+  cashUsd: number;
+  equityUsd: number;
   fairPUp: number | null;
   midUp: number | null;
   pFinalUp: number | null;

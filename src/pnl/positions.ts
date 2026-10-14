@@ -1,30 +1,38 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import type { OpenPosition } from "../domain.js";
+import type { Book } from "../domain.js";
+import { emptyBook } from "../book.js";
 
 /**
- * Durable state that must survive a restart: unresolved positions and the windows already attempted
- * (so a crash between "order sent" and "fill recorded" can never cause a second buy in the same window).
+ * The session's Book must survive a restart: open lots (awaiting a close or Gamma resolution), the last lot
+ * number used per window, and the orders sent but not yet recorded. Those are written before an order is sent,
+ * so a crash between "sent" and "recorded" can never send the same lot id twice.
  */
-export type PositionsFile = { open: OpenPosition[]; attempted: string[] };
-
 export function positionsPath(pnlPath: string): string {
   return resolve(dirname(resolve(pnlPath)), "positions.json");
 }
 
-export function loadPositions(path: string): PositionsFile {
+export function loadBook(path: string): Book {
+  let raw: string;
   try {
-    const j = JSON.parse(readFileSync(path, "utf8")) as Partial<PositionsFile>;
-    return { open: Array.isArray(j.open) ? j.open : [], attempted: Array.isArray(j.attempted) ? j.attempted : [] };
+    raw = readFileSync(path, "utf8");
   } catch {
-    return { open: [], attempted: [] };
+    return emptyBook();
   }
+  const j = JSON.parse(raw) as Partial<Book> & { open?: unknown[] };
+  if (Array.isArray(j.open) && j.open.length)
+    throw new Error(`${path} holds open positions in the old single-position format; settle or move it before starting`);
+  return {
+    lots: Array.isArray(j.lots) ? j.lots : [],
+    seq: j.seq && typeof j.seq === "object" ? j.seq : {},
+    inDoubt: Array.isArray(j.inDoubt) ? j.inDoubt : [],
+  };
 }
 
-/** Atomic write (tmp + rename). Keeps only the last 500 attempted keys. */
-export function savePositions(path: string, f: PositionsFile): void {
+/** Atomic write (tmp + rename). */
+export function saveBook(path: string, book: Book): void {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.tmp`;
-  writeFileSync(tmp, JSON.stringify({ open: f.open, attempted: f.attempted.slice(-500) }, null, 1));
+  writeFileSync(tmp, JSON.stringify(book, null, 1));
   renameSync(tmp, path);
 }

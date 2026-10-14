@@ -11,7 +11,7 @@ async function main(): Promise<void> {
   loadDotEnv();
   const flags = parseCliFlags(process.argv.slice(2));
   const cfg = loadConfig(process.env, { forceDry: flags.dryRun, noJev: flags.noJev });
-  console.error(`[jev-node] mode=${cfg.liveTrading ? "LIVE" : "dry-run"} jev=${cfg.judge ? "on" : "off"} bet=$${cfg.betUsd} minEdge=${cfg.minEdge} entry=${cfg.minSecondsToEnter}-${cfg.maxSecondsToEnter}s`);
+  console.error(`[jev-node] mode=${cfg.liveTrading ? "LIVE" : "dry-run"} jev=${cfg.judge ? "on" : "off"} bankroll=$${cfg.startingBalanceUsd} minEdge=${cfg.rules.minEdge} exitEdge=${cfg.rules.exitEdge} entry=${cfg.rules.minSecondsToEnter}-${cfg.rules.maxSecondsToEnter}s`);
   const session = new WindowSession(cfg);
   await session.init();
   const shutdown = (loop: { stop: () => void }) => { loop.stop(); session.stop(); };
@@ -26,7 +26,7 @@ async function main(): Promise<void> {
     React.createElement(App, {
       subscribe: (emit) => (loop = runLoop(session, cfg.tickMs, emit)),
       liveTrading: cfg.liveTrading,
-      minEdge: cfg.minEdge,
+      minEdge: cfg.rules.minEdge,
       tickMs: cfg.tickMs,
     }),
   );

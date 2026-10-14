@@ -12,16 +12,8 @@ import {
 } from "@polymarket/clob-client-v2";
 import { createSecureClient } from "@polymarket/client";
 import { privateKey } from "@polymarket/client/viem";
-import type {
-  DomainMarket,
-  IntendedOrder,
-  IsoTime,
-  OrderExecutor,
-  Position,
-  TokenId,
-  TradeAction,
-} from "../domain.js";
-import { positionFromFill } from "./dry.js";
+import type { DomainMarket, Fill, IntendedOrder, OrderExecutor, TokenId } from "../domain.js";
+import { takerFeePerShare } from "../edge/settle.js";
 
 export type LiveBrokerOpts = {
   privateKey: string;
@@ -30,12 +22,6 @@ export type LiveBrokerOpts = {
   rpcUrl?: string;
   signatureType?: number;
 };
-
-const SLIPPAGE = 0.03;
-
-function roundPrice(p: number): number {
-  return Math.round(p * 100) / 100;
-}
 
 /** True when the CLOB response shows an immediate match / fill. */
 export function orderFilled(resp: OrderResponse): boolean {
@@ -72,22 +58,23 @@ export function withFillAmounts(
   return order;
 }
 
-function worstPrice(order: IntendedOrder): number {
-  if (order.side === "BUY") {
-    return Math.min(0.99, roundPrice(order.price + SLIPPAGE));
-  }
-  return Math.max(0.01, roundPrice(order.price - SLIPPAGE));
+/** The planner's limit (worst book level it walked) on the market's tick grid, never rounded past it. */
+export function limitPrice(order: IntendedOrder, tickSize: number): number {
+  const ticks = order.price / tickSize;
+  const onGrid = (order.side === "BUY" ? Math.floor(ticks + 1e-9) : Math.ceil(ticks - 1e-9)) * tickSize;
+  return Math.min(1 - tickSize, Math.max(tickSize, Number(onGrid.toFixed(6))));
 }
 
+/** FOK market amount: USD to spend for a BUY (at most size * limit), shares for a SELL. */
 function marketAmount(order: IntendedOrder): number {
   if (order.side === "BUY") {
-    return Math.round(order.size * order.price * 100) / 100;
+    return Math.floor(order.size * order.price * 100) / 100;
   }
   return order.size;
 }
 
 /**
- * Posts FOK market orders via CLOB v2. Position updates only on fill.
+ * Posts FOK market orders via CLOB v2 for buys and sells. Lots change only on a fill.
  * Resting GTC leftovers are cancelled once when the client is built.
  */
 export class LiveBroker {
@@ -167,7 +154,7 @@ export class LiveBroker {
     const negRisk = await client.getNegRisk(tokenID);
     const side = order.side === "BUY" ? ClobSide.BUY : ClobSide.SELL;
     const amount = marketAmount(order);
-    const price = worstPrice(order);
+    const price = limitPrice(order, Number(tickSize));
     return client.createAndPostMarketOrder(
       {
         tokenID,
@@ -189,28 +176,29 @@ export class LiveBroker {
   }
 
   /**
-   * FOK BUY for an ENTER. Returns flat when not filled. Throws on transport/unknown errors so the
-   * session treats the window as attempted (no retry) and reconciles via balanceOf.
+   * FOK BUY or SELL at the order's limit. Returns null when not filled. Throws on transport/unknown errors so
+   * the session keeps the lot id in doubt (never re-sent) and reconciles via balanceOf.
    */
-  async buy(
-    action: Extract<TradeAction, { kind: "ENTER" }>,
-    market: DomainMarket,
-    at: IsoTime,
-  ): Promise<{ position: Position; orders: IntendedOrder[] }> {
+  async fill(order: IntendedOrder, market: DomainMarket): Promise<Fill | null> {
     const client = await this.client();
-    const resp = await this.postFok(client, action.order);
+    const resp = await this.postFok(client, order);
     if (!orderFilled(resp)) {
-      console.error(`[live] FOK NO FILL ${action.order.outcome} @${action.order.price} x${action.order.size} status=${resp.status} err=${resp.errorMsg || ""}`);
-      return { position: { kind: "flat" }, orders: [] };
+      console.error(`[live] FOK NO FILL ${order.side} ${order.outcome} @${order.price} x${order.size} status=${resp.status} err=${resp.errorMsg || ""}`);
+      return null;
     }
-    const adj = withFillAmounts(action.order, resp);
-    console.error(`[live] FOK FILL BUY ${adj.outcome} @${adj.price.toFixed(4)} x${adj.size} orderID=${resp.orderID}`);
-    return { position: positionFromFill(action, market, at, adj), orders: [adj] };
+    const adj = withFillAmounts(order, resp);
+    console.error(`[live] FOK FILL ${order.side} ${adj.outcome} @${adj.price.toFixed(4)} x${adj.size} orderID=${resp.orderID}`);
+    // The response carries no fee; charge the schedule's taker fee at the fill VWAP.
+    return { price: adj.price, shares: adj.size, feeUsd: adj.size * takerFeePerShare(adj.price, market.feeRate ?? 0) };
   }
 }
 
 export function liveExecutor(broker: LiveBroker): OrderExecutor {
-  return { buy: (a, m, at) => broker.buy(a, m, at), balanceOf: (t) => broker.balanceOf(t) };
+  return {
+    buy: (o, m) => broker.fill(o, m),
+    sell: (o, m) => broker.fill(o, m),
+    balanceOf: (t) => broker.balanceOf(t),
+  };
 }
 
 export function assertLiveConfigured(liveTrading: boolean, hasKey: boolean): void {

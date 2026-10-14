@@ -16,10 +16,17 @@ export type EnvBag = {
   POLYMARKET_SOURCE?: string;
   BTC_UPDOWN_SLUG?: string;
   TICK_MS?: string;
-  BET_USD?: string;
   MIN_EDGE?: string;
+  EXIT_EDGE?: string;
   MIN_SECONDS_TO_ENTER?: string;
   MAX_SECONDS_TO_ENTER?: string;
+  MAX_ENTRIES_PER_WINDOW?: string;
+  MAX_WINDOW_SPEND_USD?: string;
+  ENTRY_COOLDOWN_SEC?: string;
+  STARTING_BALANCE_USD?: string;
+  KELLY_FRACTION?: string;
+  MIN_TRADE_USD?: string;
+  MAX_TRADE_USD?: string;
   JEV_EVERY_MS?: string;
   MAX_DAILY_LOSS_USD?: string;
   MAX_CONSECUTIVE_LOSSES?: string;
@@ -59,6 +66,8 @@ export function loadConfig(env: NodeJS.ProcessEnv | EnvBag, opts: LoadConfigOpti
   const source = (e.POLYMARKET_SOURCE ?? "live").toLowerCase();
   if (source !== "live" && source !== "fixture") throw new Error(`POLYMARKET_SOURCE must be live|fixture, got ${source}`);
   if (liveTrading && source !== "live") throw new Error("Refusing LIVE_TRADING with POLYMARKET_SOURCE=fixture (fake token IDs)");
+  // Stakes scale with the bankroll; live must not size real orders off the 10k paper default.
+  if (liveTrading && !e.STARTING_BALANCE_USD?.trim()) throw new Error("LIVE_TRADING=1 requires STARTING_BALANCE_USD (the real bankroll)");
 
   const useJev = !opts.noJev && e.USE_JEV !== "0";
   let judge: Judge | null = null;
@@ -94,19 +103,29 @@ export function loadConfig(env: NodeJS.ProcessEnv | EnvBag, opts: LoadConfigOpti
     feed: o.feed ?? new RtdsFeed(),
     judge,
     pen: o.pen ?? logPen(),
-    betUsd: o.betUsd ?? num(e.BET_USD, 1),
-    minEdge: o.minEdge ?? num(e.MIN_EDGE, cal.minEdge),
-    minSecondsToEnter: o.minSecondsToEnter ?? num(e.MIN_SECONDS_TO_ENTER, cal.minSecondsToEnter),
-    maxSecondsToEnter: o.maxSecondsToEnter ?? num(e.MAX_SECONDS_TO_ENTER, cal.maxSecondsToEnter),
+    rules: o.rules ?? {
+      minEdge: num(e.MIN_EDGE, cal.minEdge),
+      exitEdge: num(e.EXIT_EDGE, 0.02),
+      minSecondsToEnter: num(e.MIN_SECONDS_TO_ENTER, cal.minSecondsToEnter),
+      maxSecondsToEnter: num(e.MAX_SECONDS_TO_ENTER, cal.maxSecondsToEnter),
+      maxEntriesPerWindow: num(e.MAX_ENTRIES_PER_WINDOW, 6),
+      maxWindowSpendUsd: num(e.MAX_WINDOW_SPEND_USD, 3000),
+      entryCooldownSec: num(e.ENTRY_COOLDOWN_SEC, 5),
+      kellyFraction: num(e.KELLY_FRACTION, 0.25),
+      minTradeUsd: num(e.MIN_TRADE_USD, 100),
+      maxTradeUsd: num(e.MAX_TRADE_USD, 1000),
+      dataSuspectVeto: cal.dataSuspectVeto,
+    },
+    startingBalanceUsd: o.startingBalanceUsd ?? num(e.STARTING_BALANCE_USD, 10_000),
     jevEveryMs: o.jevEveryMs ?? num(e.JEV_EVERY_MS, 10_000),
-    tickMs: o.tickMs ?? num(e.TICK_MS, 2_000),
+    tickMs: o.tickMs ?? num(e.TICK_MS, 1_000),
     pnlPath: o.pnlPath ?? resolve(e.PNL_PATH ?? defaultPnLPath()),
     liveTrading,
     executor,
     risk: o.risk ?? {
-      maxDailyLossUsd: num(e.MAX_DAILY_LOSS_USD, 5),
+      maxDailyLossUsd: num(e.MAX_DAILY_LOSS_USD, 2000),
       maxConsecutiveLosses: num(e.MAX_CONSECUTIVE_LOSSES, 6),
-      maxOpenExposureUsd: num(e.MAX_OPEN_EXPOSURE_USD, 5),
+      maxOpenExposureUsd: num(e.MAX_OPEN_EXPOSURE_USD, 3000),
     },
     now: o.now ?? (() => Date.now()),
   };

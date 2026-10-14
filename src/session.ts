@@ -1,58 +1,84 @@
 /**
- * One live/paper trading loop for Polymarket BTC 5m Up/Down (hold to resolution).
+ * One live/paper trading loop for Polymarket BTC 5m Up/Down, several lots per window.
  *
- * Per tick: pull market -> settle resolved positions -> resolve the price to beat (TWAP60 at start) ->
- * build the bucketed state from the Chainlink feed -> (maybe) ask Jev narrow questions ->
- * calibrated p_final -> gate p_final - ask - fee > margin -> at most one BUY per window.
+ * Per tick: settle lots of finished windows (throttled) -> pull market -> resolve the price to beat (TWAP60 at
+ * start) -> build the bucketed state from the Chainlink feed -> calibrated p_final with the latest Jev answer
+ * (asked in the background, never awaited) -> planTrades -> execute closes, then at most one open.
  *
- * Safety: the window key is persisted as "attempted" BEFORE any order is sent, so a crash, timeout or
- * unknown order state can never cause a second buy in the same window. Positions stay open until
- * Gamma publishes resolved outcomePrices. Kill switches are checked before every entry.
+ * Safety: a lot id is allocated and its order recorded as "in doubt" on disk BEFORE the order is sent, so a
+ * crash or unknown order state can never send the same lot id twice, and an in-doubt order blocks new opens
+ * in its window. Lots still open at window end wait for Gamma's resolution. Kill switches gate every open.
  */
 import type {
   ActorHealth,
+  Book,
   DomainMarket,
+  Fill,
   IntendedOrder,
-  OpenPosition,
+  OpenLot,
+  Plan,
   PnLRecord,
-  Position,
+  Reason,
   Sample,
   SessionConfig,
   TickSnapshot,
-  TradeAction,
+  TradeIntent,
   WindowPhase,
 } from "./domain.js";
 import { isoAt } from "./domain.js";
 import type { JevFeatures } from "./adapters/jev/questions.js";
 import { activeBtcUpDownSlug } from "./adapters/polymarket/wire.js";
+import {
+  allocateLotId,
+  cashUsd,
+  closedLots,
+  emptyBook,
+  equityUsd,
+  exposureUsd,
+  markPrice,
+  openLots,
+  pruned,
+  windowStats,
+  withClosed,
+  withInDoubt,
+  withOpened,
+  withoutInDoubt,
+  withSettled,
+} from "./book.js";
+import { floorShares } from "./depth.js";
 import { resolveBeat, winnerFromOutcomePrices, type BeatSource } from "./edge/beat.js";
 import { pFinalUp, type CalibrationFile } from "./edge/calibration.js";
 import { buildJevState } from "./edge/state.js";
-import { WINDOW_SEC } from "./edge/settle.js";
-import { planEntry } from "./policy.js";
+import { takerFeePerShare, WINDOW_SEC } from "./edge/settle.js";
+import { planTrades } from "./policy.js";
 import { riskHalt } from "./risk.js";
-import { appendPnL, markUnrealizedUsd, readRecords, settlementPnlUsd } from "./pnl/ledger.js";
-import { loadPositions, positionsPath, savePositions } from "./pnl/positions.js";
-import { appendDecisionLog, appendTradeJournal } from "./pnl/journal.js";
-import { TraceRing, summarizeAction, voiceLine } from "./trace.js";
+import { appendPnL, readRecords } from "./pnl/ledger.js";
+import { loadBook, positionsPath, saveBook } from "./pnl/positions.js";
+import { appendDecisionLog, appendTradeJournal, type DecisionContext } from "./pnl/journal.js";
+import { TraceRing, summarizeTick, voiceLine } from "./trace.js";
 
-type DecisionCtx = { state: Record<string, unknown>; fair: number; pFinal: number | null; jev: JevFeatures | null; usedJev: boolean };
+type TickCtx = { state: Record<string, unknown>; fair: number; pFinal: number | null; jev: JevFeatures | null; usedJev: boolean };
+type TickFill = TickSnapshot["fills"][number];
 
 const SETTLE_POLL_MS = 15_000;
 const MIN_HISTORY_SEC = 120;
 
+const idle = (reason: Reason): Plan => ({ intents: [], reason, evBuy: null });
+
 export class WindowSession {
   private tickId = 0;
-  private position: Position = { kind: "flat" };
-  private pending: OpenPosition[] = [];
-  private attempted = new Set<string>();
+  private slug = "";
+  private book: Book = emptyBook();
   private ledger: PnLRecord[] = [];
   private readonly beats = new Map<string, { beat: number; source: BeatSource }>();
-  private prevFinalCache = new Map<string, { value: number | null; atMs: number }>();
-  private jevCache: { slug: string; atMs: number; features: JevFeatures | null } | null = null;
+  private readonly prevFinal = new Map<string, { value: number | null; atMs: number; loading: boolean }>();
+  /** Latest Jev answer; ticks use it only for its own window. */
+  private jev: { slug: string; features: JevFeatures | null } | null = null;
+  private jevAsked: { slug: string; atMs: number } | null = null;
+  private jevInFlight = false;
   private lastSettlePoll = 0;
   private executorErrors = 0;
-  private reconcileSlug: string | null = null;
+  private reconcileDue = false;
   private lastOrder: IntendedOrder | null = null;
   private readonly trace = new TraceRing();
   private readonly posPath: string;
@@ -63,14 +89,16 @@ export class WindowSession {
     this.mode = cfg.liveTrading ? "live" : "dry-run";
   }
 
-  /** Restore unresolved positions, attempted windows and the ledger (for kill switches) from disk. */
+  /** Restore the book (open lots, lot numbering, in-doubt orders) and the ledger (cash, kill switches). */
   async init(): Promise<void> {
-    const saved = loadPositions(this.posPath);
-    this.pending = saved.open;
-    this.attempted = new Set(saved.attempted);
+    this.book = loadBook(this.posPath);
     this.ledger = await readRecords(this.cfg.pnlPath);
+    this.reconcileDue = this.book.inDoubt.length > 0;
     this.cfg.feed.start();
-    this.trace.pushActivity({ channel: "sys", op: "init", detail: `restored ${this.pending.length} open, ${this.attempted.size} attempted, ${this.ledger.length} settled`, ok: true });
+    this.trace.pushActivity({
+      channel: "sys", op: "init",
+      detail: `restored ${openLots(this.book).length} open lots, ${this.book.inDoubt.length} in doubt, ${this.ledger.length} ledger rows`, ok: true,
+    });
   }
 
   stop(): void {
@@ -78,88 +106,85 @@ export class WindowSession {
   }
 
   private persist(): void {
-    const open = this.position.kind === "open" ? [...this.pending, this.position] : this.pending;
-    savePositions(this.posPath, { open, attempted: [...this.attempted] });
+    this.book = pruned(this.book, this.slug);
+    saveBook(this.posPath, this.book);
   }
 
-  private allOpen(): OpenPosition[] {
-    return this.position.kind === "open" ? [...this.pending, this.position] : [...this.pending];
+  private async record(rec: PnLRecord): Promise<void> {
+    this.ledger.push(rec);
+    await appendPnL(rec, this.cfg.pnlPath);
   }
 
-  /** Settle positions of finished windows once Gamma publishes 1/0 outcomePrices. */
+  /** Settle lots of finished windows once Gamma publishes 1/0 outcomePrices (one poll per window). */
   private async settlePending(nowMs: number): Promise<void> {
-    if (!this.pending.length || nowMs - this.lastSettlePoll < SETTLE_POLL_MS) return;
+    const pending = openLots(this.book).filter((l) => l.slug !== this.slug);
+    if (!pending.length || nowMs - this.lastSettlePoll < SETTLE_POLL_MS) return;
     this.lastSettlePoll = nowMs;
-    const still: OpenPosition[] = [];
-    for (const p of this.pending) {
+    for (const slug of new Set(pending.map((l) => l.slug))) {
       let m: DomainMarket;
       try {
-        m = (await this.cfg.polymarket.pullBySlug(p.slug)).value;
+        m = (await this.cfg.polymarket.pullBySlug(slug)).value;
       } catch (e) {
-        still.push(p);
         this.trace.pushActivity({ channel: "gamma", op: "settle poll", detail: String(e instanceof Error ? e.message : e).slice(0, 80), ok: false });
         continue;
       }
       const winner = m.closed ? winnerFromOutcomePrices(m.outcomePrices) : null;
-      if (!winner) {
-        still.push(p);
-        continue;
+      if (!winner) continue;
+      for (const lot of pending.filter((l) => l.slug === slug)) {
+        const { book, closed } = withSettled(this.book, lot.id, winner, isoAt(nowMs));
+        this.book = book;
+        await this.record({ ...closed, mode: this.mode, reason: "settle", winner });
+        appendTradeJournal({
+          kind: "settle", at: closed.closedAt, lotId: lot.id, slug, side: lot.side, shares: closed.shares, price: closed.exitPrice,
+          feeUsd: 0, entryPrice: lot.entryPrice, pnlUsd: closed.pnlUsd, winner, mode: this.mode, context: null,
+        }, this.cfg.pnlPath);
+        this.trace.pushActivity({ channel: "pnl", op: "settle", detail: `${lot.id} ${lot.side} won=${winner} ${closed.pnlUsd >= 0 ? "+" : ""}${closed.pnlUsd.toFixed(2)}`, ok: true });
       }
-      const pnlUsd = settlementPnlUsd(p, winner);
-      const rec: PnLRecord = {
-        slug: p.slug, settledAt: isoAt(nowMs), winner, positionSide: p.side, entryPrice: p.entryPrice,
-        exitPrice: p.side === winner ? 1 : 0, size: p.size, feeUsd: p.feeUsd, pnlUsd, mode: this.mode, reason: "settle",
-      };
-      this.ledger.push(rec);
-      await appendPnL(rec, this.cfg.pnlPath);
-      appendTradeJournal({ kind: "settle", at: rec.settledAt, slug: p.slug, side: p.side, size: p.size, entryPrice: p.entryPrice, feeUsd: p.feeUsd, mode: this.mode, winner, pnlUsd }, this.cfg.pnlPath);
-      this.trace.pushActivity({ channel: "pnl", op: "settle", detail: `${p.slug} ${p.side} won=${winner} ${pnlUsd >= 0 ? "+" : ""}${pnlUsd.toFixed(2)}`, ok: true });
-    }
-    if (still.length !== this.pending.length) {
-      this.pending = still;
       this.persist();
     }
   }
 
-  private async prevFinalPrice(prevSlug: string, nowMs: number): Promise<number | null> {
-    const c = this.prevFinalCache.get(prevSlug);
-    if (c && (c.value != null || nowMs - c.atMs < 20_000)) return c.value;
-    let value: number | null = null;
-    try {
-      value = (await this.cfg.polymarket.pullBySlug(prevSlug)).value.finalPrice;
-    } catch {
-      value = null;
-    }
-    this.prevFinalCache.set(prevSlug, { value, atMs: nowMs });
-    return value;
+  /** Previous window's Gamma finalPrice, fetched in the background so a tick never waits on it. */
+  private prevFinalPrice(prevSlug: string, nowMs: number): number | null {
+    const c = this.prevFinal.get(prevSlug);
+    if (c && (c.value != null || c.loading || nowMs - c.atMs < 20_000)) return c.value;
+    this.prevFinal.set(prevSlug, { value: null, atMs: nowMs, loading: true });
+    if (this.prevFinal.size > 20) this.prevFinal.delete(this.prevFinal.keys().next().value!);
+    void this.cfg.polymarket.pullBySlug(prevSlug).then(
+      (s) => s.value.finalPrice,
+      () => null,
+    ).then((value) => this.prevFinal.set(prevSlug, { value, atMs: this.cfg.now(), loading: false }));
+    return null;
   }
 
-  private async beatFor(slug: string, startSec: number, market: DomainMarket, nowMs: number) {
+  private beatFor(slug: string, startSec: number, market: DomainMarket, nowMs: number) {
     const known = this.beats.get(slug);
     if (known) return known;
     const rtds = this.cfg.feed.twapAtSecond(startSec);
-    const prev = market.priceToBeat == null && rtds == null ? await this.prevFinalPrice(`btc-updown-5m-${startSec - WINDOW_SEC}`, nowMs) : null;
+    const prev = market.priceToBeat == null && rtds == null ? this.prevFinalPrice(`btc-updown-5m-${startSec - WINDOW_SEC}`, nowMs) : null;
     const r = resolveBeat({ gammaPriceToBeat: market.priceToBeat, prevWindowFinalPrice: prev, rtdsTwapAtStart: rtds });
     if (r) this.beats.set(slug, r);
     if (this.beats.size > 20) this.beats.delete(this.beats.keys().next().value!);
     return r;
   }
 
-  /** Live only: if the exchange shows shares for this window that we have no record of, adopt them and block entries. */
-  private async reconcile(market: DomainMarket, nowMs: number): Promise<void> {
+  /** Live only: adopt shares the exchange holds for an in-doubt buy of this window; the order then leaves doubt. */
+  private async reconcile(market: DomainMarket): Promise<void> {
     const bal = this.cfg.executor.balanceOf;
-    if (!bal || this.position.kind === "open") return;
-    for (const side of ["UP", "DOWN"] as const) {
-      const t = market.bySide[side];
-      const shares = await bal(t.tokenId).catch(() => null);
-      if (shares != null && shares >= 0.5) {
-        const px = t.bestAsk ?? t.mid;
-        this.position = { kind: "open", side, tokenId: t.tokenId, size: shares, entryPrice: px, feeUsd: 0, openedAt: isoAt(nowMs), slug: market.eventSlug };
-        this.attempted.add(market.eventSlug);
-        this.persist();
-        this.trace.pushActivity({ channel: "clob", op: "reconcile", detail: `adopted ${shares} ${side} (entry price approx.)`, ok: true });
-        return;
-      }
+    if (!bal) return;
+    for (const o of this.book.inDoubt.filter((d) => d.op === "OPEN" && d.slug === market.eventSlug)) {
+      const shares = await bal(o.tokenId).catch(() => null);
+      if (shares == null) continue;
+      const held = openLots(this.book).filter((l) => l.tokenId === o.tokenId).reduce((s, l) => s + l.shares, 0);
+      const extra = floorShares(shares - held);
+      if (extra < 0.5) continue;
+      const lot: OpenLot = {
+        kind: "open", id: o.lotId, slug: o.slug, side: o.side, tokenId: o.tokenId, shares: extra, entryPrice: o.price,
+        entryFeeUsd: extra * takerFeePerShare(o.price, market.feeRate ?? 0), openedAt: o.at,
+      };
+      this.book = withoutInDoubt(withOpened(this.book, lot), o.lotId);
+      this.persist();
+      this.trace.pushActivity({ channel: "clob", op: "reconcile", detail: `adopted ${extra} ${o.side} as ${o.lotId} (entry price approx.)`, ok: true });
     }
   }
 
@@ -168,15 +193,10 @@ export class WindowSession {
     const nowSec = Math.floor(nowMs / 1000);
     const tickId = ++this.tickId;
     const slug = activeBtcUpDownSlug(nowMs);
+    this.slug = slug;
     const startSec = Number(slug.split("-").pop());
     const secondsLeft = startSec + WINDOW_SEC - nowMs / 1000;
 
-    // A position from a finished window waits for resolution; it is never "closed" on a timer.
-    if (this.position.kind === "open" && this.position.slug !== slug) {
-      this.pending.push(this.position);
-      this.position = { kind: "flat" };
-      this.persist();
-    }
     await this.settlePending(nowMs);
 
     let market: DomainMarket | null = null;
@@ -199,62 +219,62 @@ export class WindowSession {
     const spotAgeSec = spot ? nowMs / 1000 - spot.tsMs / 1000 : Infinity;
     const feedHealth: ActorHealth = spot && spotAgeSec <= 5 ? { ok: true } : { ok: false, code: "stale", detail: spot ? `spot ${spotAgeSec.toFixed(1)}s old` : "no Chainlink prints yet" };
 
-    let action: TradeAction;
+    let plan: Plan;
     let phase: WindowPhase = "trading";
-    let state: Record<string, unknown> | null = null;
-    let fair: number | null = null;
-    let pFinal: number | null = null;
-    let jev: JevFeatures | null = null;
-    let usedJev = false;
+    let ctx: TickCtx | null = null;
     let beat: { beat: number; source: BeatSource } | null = null;
 
     if (!market) {
       phase = "awaiting_window";
-      action = { kind: "ABSTAIN", reason: { code: "MARKET_UNAVAILABLE", message: marketHealth.ok ? "no market" : marketHealth.detail } };
+      plan = idle({ code: "MARKET_UNAVAILABLE", detail: marketHealth.ok ? "no market" : marketHealth.detail });
     } else {
-      if (this.reconcileSlug === slug) {
-        await this.reconcile(market, nowMs);
-        this.reconcileSlug = null;
+      if (this.reconcileDue) {
+        await this.reconcile(market);
+        this.reconcileDue = false;
       }
-      beat = await this.beatFor(slug, startSec, market, nowMs);
-      if (this.position.kind === "open") {
-        action = { kind: "HOLD", side: this.position.side, why: `holding ${this.position.side} to resolution` };
-      } else if (this.attempted.has(slug)) {
-        action = { kind: "ABSTAIN", reason: { code: "ALREADY_ENTERED", detail: "one entry attempt per window" } };
-      } else if (secondsLeft <= 0) {
+      beat = this.beatFor(slug, startSec, market, nowMs);
+      if (secondsLeft <= 0) {
         phase = "settling";
-        action = { kind: "ABSTAIN", reason: { code: "SETTLING", detail: "window over" } };
+        plan = idle({ code: "SETTLING", detail: "window over" });
       } else if (!beat) {
-        action = { kind: "ABSTAIN", reason: { code: "NO_PRICE_TO_BEAT", detail: "no TWAP60-at-start yet (Gamma/RTDS)" } };
+        plan = idle({ code: "NO_PRICE_TO_BEAT", detail: "no TWAP60-at-start yet (Gamma/RTDS)" });
       } else if (!feedHealth.ok) {
-        action = { kind: "ABSTAIN", reason: { code: "STALE_INPUTS", detail: feedHealth.detail } };
+        plan = idle({ code: "STALE_INPUTS", detail: feedHealth.detail });
       } else {
-        const d = await this.decide({ market, nowMs, nowSec, startSec, secondsLeft, beat, spotAgeSec, marketPulledAgeSec: 0 });
-        action = d.action;
-        state = d.ctx?.state ?? null;
-        fair = d.ctx?.fair ?? null;
-        pFinal = d.ctx?.pFinal ?? null;
-        jev = d.ctx?.jev ?? null;
-        usedJev = d.ctx?.usedJev ?? false;
+        const d = this.decide({ market, nowMs, nowSec, startSec, secondsLeft, beat, spotAgeSec });
+        plan = d.plan;
+        ctx = d.ctx;
       }
     }
 
-    if (action.kind === "ENTER" && market && state && fair != null && pFinal != null && beat)
-      await this.enter(action, market, nowMs, { state, fair, pFinal, jev, usedJev, beatSource: beat.source });
+    const fills: TickFill[] = [];
+    if (market && ctx?.pFinal != null && beat) {
+      const dc: Omit<DecisionContext, "ev"> = {
+        state: ctx.state, fairPUp: ctx.fair, midUp: market.bySide.UP.mid, pFinalUp: ctx.pFinal, usedJev: ctx.usedJev, jev: ctx.jev, beatSource: beat.source,
+      };
+      for (const intent of plan.intents) {
+        const f = intent.kind === "CLOSE" ? await this.close(intent, market, nowMs, dc) : await this.open(intent, market, nowMs, dc);
+        if (f) fills.push(f);
+      }
+    }
 
+    const mark = (l: OpenLot) => (market && l.slug === slug ? markPrice(market, l.side) : null);
+    const cash = cashUsd(this.cfg.startingBalanceUsd, this.ledger, this.book);
+    const equity = equityUsd(cash, this.book, mark);
+    const open = openLots(this.book, slug);
     const midUp = market ? market.bySide.UP.mid : null;
     appendDecisionLog({
       tickId, at: isoAt(nowMs), phase, slug, secondsRemaining: Math.max(0, Math.round(secondsLeft)), mode: this.mode,
-      position: this.position, action, fairPUp: fair, midUp, pFinalUp: pFinal, jev, beat: beat?.beat ?? null, beatSource: beat?.source ?? null, state,
+      plan, fills, openLots: open, cashUsd: cash, equityUsd: equity, fairPUp: ctx?.fair ?? null, midUp, pFinalUp: ctx?.pFinal ?? null,
+      jev: ctx?.jev ?? null, beat: beat?.beat ?? null, beatSource: beat?.source ?? null, state: ctx?.state ?? null,
       book: market ? { upBid: market.bySide.UP.bestBid, upAsk: market.bySide.UP.bestAsk, downBid: market.bySide.DOWN.bestBid, downAsk: market.bySide.DOWN.bestAsk } : null,
     }, this.cfg.pnlPath);
-    const sum = summarizeAction(action);
-    this.trace.pushDecision({ tickId, ...sum });
+    for (const row of summarizeTick(plan, fills, this.trace.decisions[this.trace.decisions.length - 1])) this.trace.pushDecision({ tickId, ...row });
 
-    const cum = this.ledger.reduce((s, r) => s + r.pnlUsd, 0);
     return {
       tickId, at: isoAt(nowMs), phase, secondsRemaining: Math.max(0, Math.round(secondsLeft)),
-      position: this.position, pending: [...this.pending], action,
+      lots: { open, closed: closedLots(this.book, slug), pending: openLots(this.book).filter((l) => l.slug !== slug) },
+      plan, fills, cashUsd: cash, equityUsd: equity, windowRealizedUsd: windowStats(this.book, slug).realizedUsd,
       market: market ? {
         slug: market.eventSlug, question: market.question, upMid: market.bySide.UP.mid, downMid: market.bySide.DOWN.mid,
         upBid: market.bySide.UP.bestBid, upAsk: market.bySide.UP.bestAsk, downBid: market.bySide.DOWN.bestBid, downAsk: market.bySide.DOWN.bestAsk,
@@ -263,88 +283,134 @@ export class WindowSession {
       } : null,
       btc: { spot: spot?.value ?? null, twap60: twap?.value ?? null, priceToBeat: beat?.beat ?? null, beatSource: beat?.source ?? null },
       health: { market: marketHealth, feed: feedHealth },
-      state, fairPUp: fair, pFinalUp: pFinal, jev,
+      state: ctx?.state ?? null, fairPUp: ctx?.fair ?? null, pFinalUp: ctx?.pFinal ?? null, jev: ctx?.jev ?? null,
       lastOrder: this.lastOrder, intentLogTail: this.cfg.pen.tail?.(8) ?? [],
-      lastPnL: this.ledger[this.ledger.length - 1] ?? null, cumulativePnLUsd: cum,
-      unrealizedPnLUsd: market ? markUnrealizedUsd(this.position, market) : null,
-      riskHalt: riskHalt({ limits: this.cfg.risk, ledger: this.ledger, open: this.allOpen(), nextCostUsd: 0, nowMs, executorErrors: this.executorErrors }),
+      lastPnL: this.ledger[this.ledger.length - 1] ?? null, cumulativePnLUsd: this.ledger.reduce((s, r) => s + r.pnlUsd, 0),
+      unrealizedPnLUsd: market && open.length ? open.reduce((s, l) => s + l.shares * (markPrice(market!, l.side) - l.entryPrice) - l.entryFeeUsd, 0) : null,
+      riskHalt: this.halt(nowMs),
       decisionLog: [...this.trace.decisions], activityLog: [...this.trace.activity],
-      tickMs: this.cfg.tickMs, voice: voiceLine(action),
+      tickMs: this.cfg.tickMs, voice: voiceLine(plan, fills),
     };
   }
 
-  private async decide(
-    x: { market: DomainMarket; nowMs: number; nowSec: number; startSec: number; secondsLeft: number; beat: { beat: number; source: BeatSource }; spotAgeSec: number; marketPulledAgeSec: number },
-  ): Promise<{ action: TradeAction; ctx: DecisionCtx | null }> {
+  private halt(nowMs: number): string | null {
+    return riskHalt({ limits: this.cfg.risk, ledger: this.ledger, exposureUsd: exposureUsd(this.book), nowMs, executorErrors: this.executorErrors });
+  }
+
+  /** Start a Jev call when allowed (one in flight, at most every jevEveryMs, entry range only); never awaited. */
+  private askJev(slug: string, state: Record<string, unknown>, nowMs: number): void {
+    const judge = this.cfg.judge;
+    if (!judge || this.jevInFlight) return;
+    if (this.jevAsked?.slug === slug && nowMs - this.jevAsked.atMs < this.cfg.jevEveryMs) return;
+    this.jevAsked = { slug, atMs: nowMs };
+    this.jevInFlight = true;
+    this.trace
+      .timed("jev", "systemOne", () => judge.ask(state), (v) => `up=${v.features.upWins.toFixed(2)} ${v.inputTokens}+${v.outputTokens}tok`)
+      .then(
+        (r) => (this.jev = { slug, features: r.features }),
+        () => (this.jev = { slug, features: null }),
+      )
+      .finally(() => (this.jevInFlight = false));
+  }
+
+  private decide(
+    x: { market: DomainMarket; nowMs: number; nowSec: number; startSec: number; secondsLeft: number; beat: { beat: number; source: BeatSource }; spotAgeSec: number },
+  ): { plan: Plan; ctx: TickCtx | null } {
     const cal = this.cfg.calibration;
     const from = x.nowSec - 600;
     const raw = this.cfg.feed.spotSeries(from, x.nowSec + 1);
     const first = raw.findIndex((v) => Number.isFinite(v));
     if (first < 0 || raw.length - first < MIN_HISTORY_SEC)
-      return { action: { kind: "ABSTAIN", reason: { code: "STALE_INPUTS", detail: `warming up Chainlink history (${first < 0 ? 0 : raw.length - first}s)` } }, ctx: null };
+      return { plan: idle({ code: "STALE_INPUTS", detail: `warming up Chainlink history (${first < 0 ? 0 : raw.length - first}s)` }), ctx: null };
     const m = x.market;
     const b = buildJevState({
       slug: m.eventSlug, windowStartSec: x.startSec, nowSec: x.nowSec, beat: x.beat.beat, beatSource: x.beat.source,
       spot1s: raw.slice(first), seriesStartSec: from + first, spotSource: "chainlink_rtds", spotAgeSec: x.spotAgeSec,
       book: { upBid: m.bySide.UP.bestBid, upAsk: m.bySide.UP.bestAsk, downBid: m.bySide.DOWN.bestBid, downAsk: m.bySide.DOWN.bestAsk },
-      bookAgeSec: x.marketPulledAgeSec, volScale: cal.volScale, feeRate: m.feeRate ?? undefined,
+      bookAgeSec: 0, volScale: cal.volScale, feeRate: m.feeRate ?? undefined,
     });
     const fair = b.est.pUp;
-    if (b.stale) {
-      return { action: { kind: "ABSTAIN", reason: { code: "STALE_INPUTS", detail: "spot or book stale" } }, ctx: { state: b.state, fair, pFinal: null, jev: null, usedJev: false } };
-    }
-    const inRange = x.secondsLeft >= this.cfg.minSecondsToEnter && x.secondsLeft <= this.cfg.maxSecondsToEnter;
-    const halt = riskHalt({ limits: this.cfg.risk, ledger: this.ledger, open: this.allOpen(), nextCostUsd: this.cfg.betUsd, nowMs: x.nowMs, executorErrors: this.executorErrors });
-    if (halt) {
-      return { action: { kind: "ABSTAIN", reason: { code: "KILL_SWITCH", detail: halt } }, ctx: { state: b.state, fair, pFinal: null, jev: null, usedJev: false } };
-    }
-    // Jev only inside the entry window (cost), at most every jevEveryMs; failures fall back to fair+mid.
-    let jev: JevFeatures | null = this.jevCache?.slug === m.eventSlug ? this.jevCache.features : null;
-    if (inRange && this.cfg.judge && (this.jevCache?.slug !== m.eventSlug || x.nowMs - this.jevCache.atMs >= this.cfg.jevEveryMs)) {
-      try {
-        const r = await this.trace.timed("jev", "systemOne", () => this.cfg.judge!.ask(b.state), (v) => `up=${v.features.upWins.toFixed(2)} ${v.inputTokens}+${v.outputTokens}tok`);
-        jev = r.features;
-      } catch {
-        jev = null;
-      }
-      this.jevCache = { slug: m.eventSlug, atMs: x.nowMs, features: jev };
-    }
-    const mid = m.bySide.UP.mid;
-    const pf = pFinalUp(cal, fair, mid, jev);
-    const action = planEntry({
-      market: m, pFinalUp: pf.p, secondsLeft: x.secondsLeft, minSecondsToEnter: this.cfg.minSecondsToEnter,
-      maxSecondsToEnter: this.cfg.maxSecondsToEnter, minEdge: this.cfg.minEdge, betUsd: this.cfg.betUsd, nowMs: x.nowMs,
-      dataSuspect: jev?.dataSuspect ?? null, dataSuspectVeto: cal.dataSuspectVeto,
+    if (b.stale) return { plan: idle({ code: "STALE_INPUTS", detail: "spot or book stale" }), ctx: { state: b.state, fair, pFinal: null, jev: null, usedJev: false } };
+
+    const r = this.cfg.rules;
+    if (x.secondsLeft >= r.minSecondsToEnter && x.secondsLeft <= r.maxSecondsToEnter) this.askJev(m.eventSlug, b.state, x.nowMs);
+    const jev = this.jev?.slug === m.eventSlug ? this.jev.features : null;
+    const pf = pFinalUp(cal, fair, m.bySide.UP.mid, jev);
+    const cash = cashUsd(this.cfg.startingBalanceUsd, this.ledger, this.book);
+    const exposure = exposureUsd(this.book);
+    const plan = planTrades({
+      market: m, pFinalUp: pf.p, secondsLeft: x.secondsLeft, nowMs: x.nowMs, rules: r,
+      openLots: openLots(this.book, m.eventSlug), window: windowStats(this.book, m.eventSlug),
+      inDoubt: this.book.inDoubt.filter((o) => o.slug === m.eventSlug).map((o) => o.lotId),
+      cashUsd: cash, equityUsd: equityUsd(cash, this.book, (l) => (l.slug === m.eventSlug ? markPrice(m, l.side) : null)),
+      exposureHeadroomUsd: this.cfg.risk.maxOpenExposureUsd - exposure, halt: this.halt(x.nowMs), dataSuspect: jev?.dataSuspect ?? null,
     });
-    return { action, ctx: { state: b.state, fair, pFinal: pf.p, jev, usedJev: pf.usedJev } };
+    return { plan, ctx: { state: b.state, fair, pFinal: pf.p, jev, usedJev: pf.usedJev } };
   }
 
-  private async enter(
-    action: Extract<TradeAction, { kind: "ENTER" }>,
-    market: DomainMarket,
-    nowMs: number,
-    ctx: { state: Record<string, unknown>; fair: number; pFinal: number; jev: JevFeatures | null; usedJev: boolean; beatSource: string },
-  ): Promise<void> {
-    // Record the attempt durably BEFORE sending: no second buy in this window, even after a crash.
-    this.attempted.add(market.eventSlug);
-    this.persist();
-    await this.cfg.pen.record(action.order);
-    this.lastOrder = action.order;
+  private async send(kind: "buy" | "sell", order: IntendedOrder, market: DomainMarket, nowMs: number): Promise<Fill | null | "error"> {
+    await this.cfg.pen.record(order);
+    this.lastOrder = order;
     try {
-      const r = await this.trace.timed("clob", this.mode === "live" ? "FOK buy" : "paper buy", () => this.cfg.executor.buy(action, market, isoAt(nowMs)));
-      if (r.position.kind === "open") {
-        this.position = r.position;
-        this.persist();
-        appendTradeJournal({
-          kind: "entry", at: isoAt(nowMs), slug: market.eventSlug, side: r.position.side, size: r.position.size,
-          entryPrice: r.position.entryPrice, feeUsd: r.position.feeUsd, mode: this.mode,
-          context: { state: ctx.state, fairPUp: ctx.fair, midUp: market.bySide.UP.mid, pFinalUp: ctx.pFinal, usedJev: ctx.usedJev, jev: ctx.jev, beatSource: ctx.beatSource },
-        }, this.cfg.pnlPath);
-      }
+      const op = `${this.mode === "live" ? "FOK" : "paper"} ${kind}`;
+      return await this.trace.timed("clob", op, () => this.cfg.executor[kind](order, market, isoAt(nowMs)));
     } catch (e) {
       this.executorErrors++;
-      this.reconcileSlug = market.eventSlug; // unknown order state: check exchange balance next tick
-      this.trace.pushActivity({ channel: "clob", op: "buy error", detail: String(e instanceof Error ? e.message : e).slice(0, 80), ok: false });
+      this.reconcileDue = true;
+      this.trace.pushActivity({ channel: "clob", op: `${kind} error`, detail: String(e instanceof Error ? e.message : e).slice(0, 80), ok: false });
+      return "error";
     }
   }
+
+  private async open(intent: Extract<TradeIntent, { kind: "OPEN" }>, market: DomainMarket, nowMs: number, dc: Omit<DecisionContext, "ev">): Promise<TickFill | null> {
+    const slug = market.eventSlug;
+    const at = isoAt(nowMs);
+    const tokenId = market.bySide[intent.side].tokenId;
+    const { book, id } = allocateLotId(this.book, slug);
+    this.book = withInDoubt(book, { lotId: id, slug, op: "OPEN", side: intent.side, tokenId, shares: intent.shares, price: intent.price, at });
+    this.persist();
+    const order: IntendedOrder = { side: "BUY", tokenId, outcome: intent.side, price: intent.price, size: intent.shares, at, idempotencyKey: id, rationale: intent.why };
+    const fill = await this.send("buy", order, market, nowMs);
+    if (fill === "error") return null;
+    this.book = withoutInDoubt(this.book, id);
+    if (fill) {
+      this.book = withOpened(this.book, {
+        kind: "open", id, slug, side: intent.side, tokenId, shares: fill.shares, entryPrice: fill.price, entryFeeUsd: fill.feeUsd, openedAt: at,
+      });
+      appendTradeJournal({
+        kind: "entry", at, lotId: id, slug, side: intent.side, shares: fill.shares, price: fill.price, feeUsd: fill.feeUsd, mode: this.mode,
+        context: { ...dc, ev: intent.ev },
+      }, this.cfg.pnlPath);
+    }
+    this.persist();
+    return fill ? { kind: "OPEN", lotId: id, side: intent.side, fill } : null;
+  }
+
+  private async close(intent: Extract<TradeIntent, { kind: "CLOSE" }>, market: DomainMarket, nowMs: number, dc: Omit<DecisionContext, "ev">): Promise<TickFill | null> {
+    const lot = openLots(this.book).find((l) => l.id === intent.lotId);
+    if (!lot) return null;
+    const at = isoAt(nowMs);
+    this.book = withInDoubt(this.book, { lotId: lot.id, slug: lot.slug, op: "CLOSE", side: lot.side, tokenId: lot.tokenId, shares: intent.shares, price: intent.price, at });
+    this.persist();
+    const slices = closedLots(this.book, lot.slug).filter((l) => l.id === lot.id).length;
+    const order: IntendedOrder = {
+      side: "SELL", tokenId: lot.tokenId, outcome: lot.side, price: intent.price, size: intent.shares, at,
+      idempotencyKey: `${lot.id}:sell:${slices + 1}`, rationale: intent.why,
+    };
+    const fill = await this.send("sell", order, market, nowMs);
+    if (fill === "error") return null;
+    this.book = withoutInDoubt(this.book, lot.id);
+    if (fill) {
+      const { book, closed } = withClosed(this.book, lot.id, fill, at);
+      this.book = book;
+      await this.record({ ...closed, mode: this.mode, reason: "close", winner: null });
+      appendTradeJournal({
+        kind: "exit", at, lotId: lot.id, slug: lot.slug, side: lot.side, shares: closed.shares, price: fill.price, feeUsd: fill.feeUsd,
+        entryPrice: lot.entryPrice, pnlUsd: closed.pnlUsd, mode: this.mode, context: { ...dc, ev: intent.ev },
+      }, this.cfg.pnlPath);
+    }
+    this.persist();
+    return fill ? { kind: "CLOSE", lotId: lot.id, side: lot.side, fill } : null;
+  }
 }
+

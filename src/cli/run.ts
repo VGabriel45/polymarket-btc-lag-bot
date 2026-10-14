@@ -20,12 +20,13 @@ export function runLoop(session: WindowSession, tickMs: number, emit: (s: TickSn
 }
 
 export function headlessLine(s: TickSnapshot): string {
-  const a = s.action;
+  const usd = (v: number) => Number(v.toFixed(2));
   return JSON.stringify({
-    at: s.at, slug: s.market?.slug ?? null, left: s.secondsRemaining, kind: a.kind,
-    why: a.kind === "ABSTAIN" ? a.reason.code : a.why, fair: s.fairPUp, pFinal: s.pFinalUp, mid: s.market?.upMid ?? null,
-    upAsk: s.market?.upAsk ?? null, downAsk: s.market?.downAsk ?? null, beat: s.btc?.priceToBeat ?? null, beatSrc: s.btc?.beatSource ?? null,
-    spot: s.btc?.spot ?? null, pos: s.position.kind === "open" ? `${s.position.side}x${s.position.size}@${s.position.entryPrice}` : "flat",
-    pending: s.pending.length, pnl: Number(s.cumulativePnLUsd.toFixed(2)), halt: s.riskHalt,
+    at: s.at, slug: s.market?.slug ?? null, left: s.secondsRemaining, reason: s.plan.reason.code,
+    fills: s.fills.map((f) => `${f.kind === "OPEN" ? "+" : "-"}${f.lotId.split(":").pop()} ${f.side}x${f.fill.shares}@${f.fill.price.toFixed(3)}`),
+    fair: s.fairPUp, pFinal: s.pFinalUp, mid: s.market?.upMid ?? null, upAsk: s.market?.upAsk ?? null, downAsk: s.market?.downAsk ?? null,
+    beat: s.btc?.priceToBeat ?? null, beatSrc: s.btc?.beatSource ?? null, spot: s.btc?.spot ?? null,
+    lots: s.lots.open.map((l) => `${l.side}x${l.shares}@${l.entryPrice.toFixed(3)}`), closed: s.lots.closed.length, pending: s.lots.pending.length,
+    winPnl: usd(s.windowRealizedUsd), pnl: usd(s.cumulativePnLUsd), cash: usd(s.cashUsd), equity: usd(s.equityUsd), halt: s.riskHalt,
   });
 }
