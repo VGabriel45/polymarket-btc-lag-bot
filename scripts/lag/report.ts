@@ -182,17 +182,19 @@ console.log(`  |gap| bucket   ${GAP_HIST.slice(0, -1).map((_, i) => label(GAP_HI
 console.log(`  vs book mid    ${histBook.map((n) => String(n).padStart(12)).join("")}`);
 console.log(`  vs last print  ${histPrint.map((n) => String(n).padStart(12)).join("")}   (mean print age ${printN ? (printAgeSum / printN).toFixed(1) : "-"}s)`);
 
-console.log(`\nfeed latency, local receive - exchange timestamp (ms): median of per-minute quantiles; "corrected" adds the Binance clock offset`);
+console.log(`\nfeed latency, local receive - exchange timestamp (ms): median of per-minute quantiles; "corrected" adds that minute's Binance clock offset`);
 const offsets = latRows.map((r) => r.clockOffsetMs).filter((x): x is number => typeof x === "number");
-const off = offsets.length ? offsets[offsets.length - 1]! : 0;
-console.log(`  local clock offset vs Binance (server - local): ${offsets.length ? `${off.toFixed(0)}ms (samples ${offsets.map((x) => x.toFixed(0)).join(",")})` : "not measured"}`);
+console.log(`  local clock offset vs Binance (server - local): ${offsets.length ? `${Math.min(...offsets).toFixed(0)}..${Math.max(...offsets).toFixed(0)}ms over ${offsets.length} minutes` : "not measured"}`);
 const med = (a: number[]) => [...a].sort((x, y) => x - y)[Math.floor(a.length / 2)]!;
+type Q = { n: number; p10: number; p50: number; p90: number; max: number };
 for (const feed of ["binanceTrade", "clob", "chainlinkSpot", "chainlinkTwap"]) {
-  const q = latRows.map((r) => r[feed]).filter((x): x is { n: number; p10: number; p50: number; p90: number; max: number } => !!x && typeof x === "object");
-  if (!q.length) { console.log(`  ${feed.padEnd(14)} no data`); continue; }
-  const n = q.reduce((s, x) => s + x.n, 0);
-  const p50 = med(q.map((x) => x.p50)), p90 = med(q.map((x) => x.p90)), mx = Math.max(...q.map((x) => x.max));
-  console.log(`  ${feed.padEnd(14)} n ${String(n).padStart(8)}  p10 ${med(q.map((x) => x.p10))}  p50 ${p50}  p90 ${p90}  max ${mx}   corrected p50 ${(p50 + off).toFixed(0)} p90 ${(p90 + off).toFixed(0)}`);
+  const rows = latRows.flatMap((r) => { const q = r[feed]; return q && typeof q === "object" ? [{ q: q as Q, off: r.clockOffsetMs }] : []; });
+  if (!rows.length) { console.log(`  ${feed.padEnd(14)} no data`); continue; }
+  const n = rows.reduce((s, x) => s + x.q.n, 0);
+  const raw = (k: "p10" | "p50" | "p90") => med(rows.map((x) => x.q[k]));
+  const fixed = rows.filter((x) => typeof x.off === "number");
+  const corr = (k: "p50" | "p90") => (fixed.length ? med(fixed.map((x) => x.q[k] + x.off!)).toFixed(0) : "-");
+  console.log(`  ${feed.padEnd(14)} n ${String(n).padStart(8)}  raw p10 ${raw("p10")} p50 ${raw("p50")} p90 ${raw("p90")} max ${Math.max(...rows.map((x) => x.q.max))}   corrected p50 ${corr("p50")} p90 ${corr("p90")}`);
 }
 
 console.log(`\nrecorder rows ${JSON.stringify(counts)}`);
