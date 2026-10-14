@@ -63,6 +63,7 @@ export type DecisionLogEntry = {
   beat: number | null;
   beatSource: string | null;
   state: Record<string, unknown> | null;
+  book: { upBid: number | null; upAsk: number | null; downBid: number | null; downAsk: number | null } | null;
 };
 
 export function appendDecisionLog(e: DecisionLogEntry, pnlPath: string): void {

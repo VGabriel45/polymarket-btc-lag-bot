@@ -246,6 +246,7 @@ export class WindowSession {
     appendDecisionLog({
       tickId, at: isoAt(nowMs), phase, slug, secondsRemaining: Math.max(0, Math.round(secondsLeft)), mode: this.mode,
       position: this.position, action, fairPUp: fair, midUp, pFinalUp: pFinal, jev, beat: beat?.beat ?? null, beatSource: beat?.source ?? null, state,
+      book: market ? { upBid: market.bySide.UP.bestBid, upAsk: market.bySide.UP.bestAsk, downBid: market.bySide.DOWN.bestBid, downAsk: market.bySide.DOWN.bestAsk } : null,
     }, this.cfg.pnlPath);
     const sum = summarizeAction(action);
     this.trace.pushDecision({ tickId, ...sum });
