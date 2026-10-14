@@ -126,6 +126,11 @@ export class LagStore {
     return rows;
   }
 
+  /** Completed and interrupted signal records from earlier runs. */
+  signalRows<T>(): T[] {
+    return readLines<T>(this.path("signals.jsonl"));
+  }
+
   appendSignal(row: unknown): void {
     appendFileSync(this.path("signals.jsonl"), `${JSON.stringify(row)}\n`);
   }

@@ -21,7 +21,7 @@ const RB = "redBright" as const;
 const WINDOW_SEC = 300;
 const LOT_ROWS = 3;
 
-function signedUsd(v: number): string {
+export function signedUsd(v: number): string {
   return `${v >= 0 ? "+" : "-"}$${Math.abs(v).toFixed(2)}`;
 }
 

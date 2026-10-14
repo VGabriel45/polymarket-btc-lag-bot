@@ -20,16 +20,11 @@ export const DEFAULT_CONFIG: LagConfig = {
   minLeftSec: 10, maxLeftSec: 290, maxChainlinkAgeMs: 5_000, maxBinanceAgeMs: 2_000,
 };
 
-export type SkipReason =
-  | "OUT_OF_TIME_RANGE"
-  | "NO_BEAT"
-  | "CHAINLINK_STALE"
-  | "BINANCE_STALE"
-  | "BOOK_NOT_TWO_SIDED"
-  | "NO_BASIS"
-  | "NO_SIGMA"
-  | "WINDOW_CAP"
-  | "BELOW_THETA";
+export const SKIP_REASONS = [
+  "OUT_OF_TIME_RANGE", "NO_BEAT", "CHAINLINK_STALE", "BINANCE_STALE", "BOOK_NOT_TWO_SIDED", "NO_BASIS", "NO_SIGMA", "WINDOW_CAP",
+  "BELOW_THETA",
+] as const;
+export type SkipReason = (typeof SKIP_REASONS)[number];
 
 export type Side = "UP" | "DOWN";
 

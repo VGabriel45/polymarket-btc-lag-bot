@@ -4,11 +4,15 @@
  *   npm run lag:paper
  *   LAG_THETA=0.2 LAG_LATENCY_MS=250 LAG_SLIPPAGE=0.02 LAG_STAKE_USD=100 LAG_MAX_PER_WINDOW=1 LAG_OUT=data/lag-paper
  *   LAG_DURATION_SEC=1200   stop by itself after this many seconds (default: run until SIGINT)
+ *   --headless or LAG_HEADLESS=1   one console line per second instead of the dashboard (the default off a TTY)
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import React from "react";
+import { render, type Instance } from "ink";
 import { LagEngine } from "../../src/lag/engine.js";
 import { DEFAULT_CONFIG, type LagConfig } from "../../src/lag/signal.js";
+import { LagApp, type LagFrame } from "../../src/tui/LagApp.js";
 
 function envNum(name: string, dflt: number, ok: (x: number) => boolean): number {
   const raw = process.env[name];
@@ -31,15 +35,27 @@ const cfg: LagConfig = {
 const out = resolve(process.env.LAG_OUT || "data/lag-paper");
 const durationSec = envNum("LAG_DURATION_SEC", 0, (x) => x >= 0);
 
-const log = (line: string) => console.log(line);
-log(`lag paper: out=${out} ${JSON.stringify(cfg)}${durationSec ? ` duration=${durationSec}s` : ""}`);
-const engine = new LagEngine(cfg, out, log);
+const headless = process.argv.includes("--headless") || process.env.LAG_HEADLESS === "1" || !process.stdout.isTTY;
+const LOG_KEEP = 200;
+const logTail: string[] = [];
+let emit: ((f: LagFrame) => void) | null = null;
 
+const log = headless
+  ? (line: string) => console.log(line)
+  : (line: string) => {
+      logTail.push(line);
+      if (logTail.length > LOG_KEEP) logTail.splice(0, logTail.length - LOG_KEEP);
+    };
+log(`lag paper: out=${out} ${JSON.stringify(cfg)}${durationSec ? ` duration=${durationSec}s` : ""}`);
+const engine = new LagEngine(cfg, out, { log, onSnapshot: headless ? undefined : (snap) => emit?.({ snap, log: logTail }) });
+
+let ui: Instance | null = null;
 let stopping = false;
 async function shutdown(why: string): Promise<void> {
   if (stopping) return;
   stopping = true;
-  log(`stopping (${why}): ${JSON.stringify(engine.counts)}`);
+  ui?.unmount();
+  console.log(`stopping (${why}): ${JSON.stringify(engine.counts)}`);
   await engine.stop();
   process.exit(0);
 }
@@ -47,4 +63,8 @@ process.on("SIGINT", () => void shutdown("SIGINT"));
 process.on("SIGTERM", () => void shutdown("SIGTERM"));
 if (durationSec) setTimeout(() => void shutdown(`duration ${durationSec}s`), durationSec * 1000);
 
+if (!headless) {
+  ui = render(React.createElement(LagApp, { subscribe: (fn) => ((emit = fn), () => (emit = null)) }));
+  void ui.waitUntilExit().then(() => shutdown("quit"));
+}
 await engine.start();

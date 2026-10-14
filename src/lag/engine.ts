@@ -13,7 +13,21 @@ import { FairStore, type FairSnapshot } from "./fair.js";
 import { limitPrice, paperFill, type ArrivalBook, type FillResult } from "./fill.js";
 import { fetchWindow, windowStartSec, type WindowInfo } from "./gamma.js";
 import { decide, type Decision, type LagConfig, type Side } from "./signal.js";
+import {
+  feedsOf, headlessLine, lagCheckOf, summarizeLedger, viewPosition, type Activity, type LagSnapshot, type SignalOutcome, type WindowView,
+} from "./snapshot.js";
 import { LagStore, settleDue, type LedgerRow } from "./store.js";
+
+export type EngineOptions = {
+  /** Text lines: event lines and, in headless mode, the per-second console line. */
+  log: (line: string) => void;
+  /** Snapshots every PUBLISH_EVERY_MS and on every signal, fill, miss, settle and feed status. */
+  onSnapshot?: (s: LagSnapshot) => void;
+  now?: () => number;
+};
+
+const PUBLISH_EVERY_MS = 250;
+const ACTIVITY_KEEP = 50;
 
 const EVAL_EVERY_MS = 100;
 const SAMPLE_EVERY_MS = 100;
@@ -88,10 +102,25 @@ export class LagEngine {
   private lat: LatBucket = { binanceTrade: [], clob: [], chainlinkSpot: [], chainlinkTwap: [] };
   private clockOffsetMs: number | null = null;
   private settling = false;
+  /** Tokens of open positions, kept subscribed until their window settles (past the window drop). */
+  private held = new Set<string>();
+  private readonly activity: Activity[] = [];
+  /** Signals of earlier runs plus this run's, for the lag check. */
+  private readonly signalHistory: SignalOutcome[];
+  private readonly startedAtMs: number;
+  private readonly log: (line: string) => void;
+  private readonly onSnapshot: ((s: LagSnapshot) => void) | null;
+  private readonly now: () => number;
   readonly counts = { signals: 0, filled: 0, missed: 0, settled: 0, events: 0 };
 
-  constructor(private readonly cfg: LagConfig, outDir: string, private readonly log: (line: string) => void, private readonly now: () => number = Date.now) {
+  constructor(private readonly cfg: LagConfig, private readonly outDir: string, opts: EngineOptions) {
+    this.log = opts.log;
+    this.onSnapshot = opts.onSnapshot ?? null;
+    const now = (this.now = opts.now ?? Date.now);
+    this.startedAtMs = now();
     this.store = new LagStore(outDir);
+    this.signalHistory = this.store.signalRows<SignalOutcome>();
+    for (const r of this.store.ledgerRows().slice(-10)) this.activity.push(settleActivity(r));
     this.bn = new BinanceFeed({ onMsg: (m, rx) => this.onBinance(m, rx), onStatus: (s) => this.status("binance", s) }, now);
     this.clob = new ClobFeed({
       onEvents: (evs, rx) => this.onClob(evs, rx),
@@ -126,6 +155,7 @@ export class LagEngine {
       setInterval(() => this.flushLatency(), 60_000),
       setInterval(() => void this.measureClock(), 5 * 60_000),
     );
+    if (this.onSnapshot) this.intervals.push(setInterval(() => this.publish(), PUBLISH_EVERY_MS));
     this.everySecond();
     void this.settle();
   }
@@ -145,6 +175,17 @@ export class LagEngine {
   private status(feed: string, s: string): void {
     this.event({ k: "conn", feed, rx: this.now(), s });
     this.log(`[${feed}] ${s}`);
+    this.note({ kind: "FEED", atMs: this.now(), feed, text: s });
+  }
+
+  private note(a: Activity): void {
+    this.activity.push(a);
+    if (this.activity.length > ACTIVITY_KEEP) this.activity.splice(0, this.activity.length - ACTIVITY_KEEP);
+    this.publish();
+  }
+
+  private publish(): void {
+    this.onSnapshot?.(this.snapshot());
   }
 
   private event(row: Record<string, unknown>): void {
@@ -254,6 +295,7 @@ export class LagEngine {
     this.pending.set(id, sig);
     this.counts.signals++;
     this.log(`SIGNAL ${id} ${d.side} left=${d.fair.secondsLeft.toFixed(1)}s fair=${d.fair.fair.toFixed(3)} upMid=${d.upMid.toFixed(3)} gap=${fmtSigned(d.gap)} ask=${d.decisionAsk} limit=${limit}`);
+    this.note({ kind: "SIGNAL", atMs: nowMs, id, side: d.side, gap: d.gap, ask: d.decisionAsk, limit });
 
     const priceAt = (delayMs: number) => {
       const arrivalMs = nowMs + delayMs;
@@ -270,9 +312,16 @@ export class LagEngine {
           feeUsd: r.fill.feeUsd, openedAtMs: r.arrivalMs, signalId: id,
         });
         this.log(`FILL ${id} ${d.side} ${r.fill.shares} @ ${r.fill.avgPrice.toFixed(4)} cost $${r.fill.costUsd.toFixed(2)}${r.fill.partial ? " (partial)" : ""} arrival ask=${r.book.ask}`);
+        this.note({
+          kind: "FILLED", atMs: r.arrivalMs, id, side: d.side, shares: r.fill.shares, avgPrice: r.fill.avgPrice, costUsd: r.fill.costUsd,
+          partial: r.fill.partial,
+        });
       } else {
         this.counts.missed++;
         this.log(`MISSED ${id} ${d.side} ${r.fill.reason} arrival bid/ask=${r.book.bid}/${r.book.ask} limit=${limit}`);
+        this.note({
+          kind: "MISSED", atMs: r.arrivalMs, id, side: d.side, reason: r.fill.reason, decisionAsk: d.decisionAsk, arrivalAsk: r.book.ask, limit,
+        });
       }
     });
     for (const ms of SHADOW_MS) this.later(nowMs + ms + 5 - this.now(), () => { sig.shadow[`${ms}`] = priceAt(ms); });
@@ -281,6 +330,7 @@ export class LagEngine {
     });
     this.later(nowMs + 30_000 + 20 - this.now(), () => {
       this.pending.delete(id);
+      this.signalHistory.push(sig);
       this.store.appendSignal({ ...sig, complete: true });
     });
   }
@@ -290,17 +340,31 @@ export class LagEngine {
     const cur = windowStartSec(nowMs);
     this.ensureWindow(cur, nowMs);
     if ((cur + 300) * 1000 - nowMs <= SUBSCRIBE_AHEAD_MS) this.ensureWindow(cur + 300, nowMs);
+    const held = new Set(this.store.open().map((p) => p.tokenId));
     for (const [start, w] of this.windows) {
       if ((start + 300) * 1000 + DROP_AFTER_END_MS > nowMs) continue;
-      if (w.info) {
-        this.clob.unsubscribe([w.info.up, w.info.down]);
-        for (const id of [w.info.up, w.info.down]) { this.books.forget(id); this.assetSide.delete(id); this.lastTop.delete(id); }
-      }
+      if (w.info) this.drop([w.info.up, w.info.down].filter((id) => !held.has(id)));
       this.windows.delete(start);
     }
+    const inWindows = new Set([...this.windows.values()].flatMap((w) => (w.info ? [w.info.up, w.info.down] : [])));
+    this.drop([...this.held].filter((id) => !held.has(id) && !inWindows.has(id)));
+    this.held = held;
+    this.clob.subscribe([...held]);
     const w = this.windows.get(cur);
     if (w?.info && !w.beat) this.resolveBeatFor(w, nowMs);
-    this.consoleLine(nowMs, w ?? null);
+    const snap = this.snapshot(nowMs);
+    const v = snap.window;
+    this.event({
+      k: "tick", rx: nowMs, slug: v?.slug ?? null, left: v?.secondsLeft ?? null, fair: v?.fair?.fair ?? null, mid: v?.upMid ?? null,
+      gap: v?.gap ?? null, reason: v?.reason ?? "NO_DECISION", S: v?.fair?.S ?? null, basis: v?.fair?.basis ?? null,
+      sigma: v?.fair?.sigma ?? null, beat: v?.beat?.value ?? null,
+    });
+    this.log(headlessLine(snap));
+  }
+
+  private drop(ids: string[]): void {
+    this.clob.unsubscribe(ids);
+    for (const id of ids) { this.books.forget(id); this.assetSide.delete(id); this.lastTop.delete(id); }
   }
 
   private ensureWindow(startSec: number, nowMs: number): void {
@@ -363,41 +427,55 @@ export class LagEngine {
   private logSettle(r: LedgerRow): void {
     this.counts.settled++;
     this.log(`SETTLE ${r.id} ${r.side} winner=${r.winner} ${r.shares} sh @ ${r.avgPrice.toFixed(4)} pnl ${fmtSigned(r.pnlUsd, 2)} (${fmtSigned(r.pnlPerShare, 4)}/sh) total ${fmtSigned(this.totalPnl(), 2)}`);
+    this.note(settleActivity(r));
   }
 
   private totalPnl(): number {
     return this.store.ledgerRows().reduce((s, r) => s + r.pnlUsd, 0);
   }
 
-  private consoleLine(nowMs: number, w: Win | null): void {
+  snapshot(nowMs = this.now()): LagSnapshot {
+    const w = this.windows.get(windowStartSec(nowMs)) ?? null;
+    const cl = this.fair.latestChainlink(nowMs);
+    return {
+      atMs: nowMs,
+      startedAtMs: this.startedAtMs,
+      outDir: this.outDir,
+      cfg: this.cfg,
+      feeds: feedsOf({
+        binance: this.lastTicker ? nowMs - this.lastTicker.rxMs : null,
+        chainlink: cl ? nowMs - cl.tsMs : null,
+        book: this.lastClobRx ? nowMs - this.lastClobRx : null,
+      }, this.cfg),
+      window: w && this.windowView(w, nowMs, cl?.value ?? null),
+      positions: this.store.open().map((p) => viewPosition(p, nowMs, this.books.latest(p.tokenId))),
+      results: summarizeLedger(this.store.ledgerRows()),
+      lagCheck: lagCheckOf([...this.signalHistory, ...this.pending.values()], this.cfg.latencyMs),
+      activity: [...this.activity],
+      counts: { signals: this.counts.signals, filled: this.counts.filled, missed: this.counts.missed, settled: this.counts.settled },
+    };
+  }
+
+  private windowView(w: Win, nowMs: number, chainlink: number | null): WindowView {
     // Decisions run on Binance ticks; one older than 2s (Binance silent, or a new window) is not shown as current.
     const d = this.lastDecision && this.lastDecisionMs > nowMs - 2_000 ? this.lastDecision : null;
     const fair = d?.fair ?? null;
-    const left = w ? (w.startSec + 300) - nowMs / 1000 : null;
-    const cl = this.fair.latestChainlink(nowMs);
-    const mid = midOf(w?.info ? this.books.latest(w.info.up) : null);
-    const gap = fair && mid != null ? fair.fair - mid : null;
-    const age = (ms: number | null) => (ms == null ? "  -  " : ms < 1000 ? `${ms.toFixed(0)}ms` : `${(ms / 1000).toFixed(1)}s`);
-    const reason = d ? (d.kind === "skip" ? d.reason : "SIGNAL") : "NO_DECISION";
-    this.event({
-      k: "tick", rx: nowMs, slug: w?.info?.slug ?? null, left, fair: fair?.fair ?? null, mid, gap, reason,
-      S: fair?.S ?? null, basis: fair?.basis ?? null, sigma: fair?.sigma ?? null, beat: w?.beat?.beat ?? null,
-    });
-    const ledger = this.store.ledgerRows();
-    this.log([
-      new Date(nowMs).toISOString().slice(11, 19),
-      `w=${w ? String(w.startSec).slice(-4) : "----"}`,
-      `left=${left == null ? "-" : left.toFixed(0).padStart(3)}s`,
-      `fair=${fair ? fair.fair.toFixed(3) : "  -  "}`,
-      `mid=${mid?.toFixed(3) ?? "  -  "}`,
-      `gap=${fmtSigned(gap)}`,
-      `bn=${age(this.lastTicker ? nowMs - this.lastTicker.rxMs : null)}`,
-      `cl=${age(cl ? nowMs - cl.tsMs : null)}`,
-      `bk=${age(this.lastClobRx ? nowMs - this.lastClobRx : null)}`,
-      `open=${this.store.open().length}`,
-      `pnl=${fmtSigned(this.totalPnl(), 2)} (${ledger.length})`,
-      reason,
-    ].join(" "));
+    const upMid = midOf(w.info ? this.books.latest(w.info.up) : null);
+    return {
+      startSec: w.startSec,
+      slug: w.info?.slug ?? null,
+      secondsLeft: (w.startSec + 300) - nowMs / 1000,
+      beat: w.beat && { value: w.beat.beat, source: w.beat.source },
+      binanceMid: this.lastTicker?.mid ?? null,
+      chainlink,
+      fair,
+      upMid,
+      gap: fair && upMid != null ? fair.fair - upMid : null,
+      reason: d ? (d.kind === "skip" ? d.reason : "SIGNAL") : "NO_DECISION",
+    };
   }
 }
 
+const settleActivity = (r: LedgerRow): Activity => ({
+  kind: "SETTLE", atMs: r.settledAtMs, id: r.id, side: r.side, won: r.side === r.winner, pnlUsd: r.pnlUsd,
+});
