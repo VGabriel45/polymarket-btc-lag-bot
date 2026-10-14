@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { kellyStakeUsd, planTrades, type PlanInput } from "../src/policy.js";
+import { planTrades, type PlanInput } from "../src/policy.js";
 import { bookLevels } from "../src/adapters/polymarket/wire.js";
 import { asIsoTime, asTokenId, lotIdOf, type OpenLot, type Side, type TradeRules } from "../src/domain.js";
 import { mkMarket } from "./helpers.js";
@@ -120,12 +120,26 @@ test("closes are planned before opens, and a closed opposite lot no longer block
   assert.equal(p.reason.code, "OPENED");
 });
 
-test("Kelly stake grows with edge and clamps to [MIN_TRADE_USD, MAX_TRADE_USD]", () => {
-  const k = (p: number) => kellyStakeUsd({ p, price: 0.6, rate: 0.07, equityUsd: 10_000, rules: RULES });
-  assert.equal(k(0.625), 100, "tiny edge clamps up to the minimum");
-  assert.ok(k(0.66) < k(0.68) && k(0.68) < k(0.7), "more edge, more stake");
-  assert.ok(Math.abs(k(0.7) - 0.25 * ((0.7 - 0.6168) / 0.3832) * 10_000) < 1e-9);
-  assert.equal(k(0.95), 1000, "large edge clamps to the maximum");
+test("Kelly sizes the window's total exposure on one outcome; MAX_TRADE_USD caps each lot", () => {
+  const target = 0.25 * ((0.7 - 0.6168) / 0.3832) * 10_000; // 542.80
+  const costOf = (p: ReturnType<typeof planTrades>) => {
+    const o = opens(p)[0];
+    return o ? o.shares * 0.6168 : 0;
+  };
+  const after = (held: OpenLot[]) => planTrades(input({ openLots: held, window: { entries: held.length, spentUsd: 0, lastEntryMs: null, realizedUsd: 0 } }));
+
+  const topUp = costOf(after([lot(1, "UP", 500, 0.6)])); // 500 sh cost 308.40
+  assert.ok(topUp <= target - 308.4 && topUp > target - 308.4 - 0.6168, `second lot tops up to the target, cost ${topUp}`);
+
+  const full = after([lot(1, "UP", 400, 0.6), lot(2, "UP", 300, 0.6)]); // 431.76 held, 111.04 left
+  assert.ok(costOf(full) > 100 && costOf(full) <= 111.04, "remainder above MIN_TRADE_USD still opens");
+  const filled = after([lot(1, "UP", 400, 0.6), lot(2, "UP", 330, 0.6)]); // 450.26 held, 92.53 left
+  assert.deepEqual(filled.reason, { code: "KELLY_FILLED", detail: "Kelly target $542.80 - $450.26 open on UP = $92.53 < min trade $100.00" });
+  assert.equal(opens(filled).length, 0);
+
+  const small = planTrades(input({ pFinalUp: 0.64, fairPUp: 0.64, equityUsd: 5000 }));
+  assert.equal(small.reason.code, "KELLY_FILLED", "a first lot whose whole target (0.25 * 0.0605 * 5000 = 75.68) is under 100 is not rounded up");
+  assert.ok(Math.abs(costOf(planTrades(input({ pFinalUp: 0.95, fairPUp: 0.95 }))) - 1000) < 0.6168, "big target, one lot capped at 1000");
 });
 
 test("a thin book caps the fill, and blocks it below MIN_TRADE_USD", () => {

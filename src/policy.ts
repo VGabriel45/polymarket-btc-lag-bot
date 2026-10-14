@@ -6,7 +6,7 @@
  * also prices the side above ask + fee, and every gate allows it.
  */
 import type { BookLevel, DomainMarket, LotId, OpenLot, Plan, Reason, ReasonCode, Side, TradeIntent, TradeRules } from "./domain.js";
-import type { WindowStats } from "./book.js";
+import { lotCostUsd, type WindowStats } from "./book.js";
 import { consumeLevels, walkLevels } from "./depth.js";
 import { takerFeePerShare } from "./edge/settle.js";
 
@@ -32,19 +32,14 @@ export type PlanInput = {
 };
 
 /**
- * Fractional Kelly stake for a $1-payout share bought at all-in cost c = price + fee:
- * f* = (p - c) / (1 - c), stake = clamp(kellyFraction * f* * equity, minTradeUsd, maxTradeUsd).
+ * Fractional Kelly target for a $1-payout share bought at all-in cost c = price + fee:
+ * f* = (p - c) / (1 - c). The target is kellyFraction * f* * equity of total cost on that outcome in the window:
+ * lots on one outcome are one bet on one event, so each open only tops up what the open lots leave.
  */
-export function kellyStakeUsd(x: {
-  p: number;
-  price: number;
-  rate: number;
-  equityUsd: number;
-  rules: Pick<TradeRules, "kellyFraction" | "minTradeUsd" | "maxTradeUsd">;
-}): number {
+export function kellyTargetUsd(x: { p: number; price: number; rate: number; equityUsd: number; kellyFraction: number }): number {
   const c = x.price + takerFeePerShare(x.price, x.rate);
   const f = c < 1 ? (x.p - c) / (1 - c) : 0;
-  return Math.min(x.rules.maxTradeUsd, Math.max(x.rules.minTradeUsd, x.rules.kellyFraction * f * x.equityUsd));
+  return x.kellyFraction * f * x.equityUsd;
 }
 
 /** A rule that blocks an open: the detail when it blocks, null when it allows. Tables run in order. */
@@ -64,7 +59,8 @@ const usd = (v: number) => `$${v.toFixed(2)}`;
 /**
  * Pure decision for one tick. Closes every open lot whose bid beats its expected hold value by more than
  * exitEdge (walking bids level by level), then opens at most one lot on the side with the best edge, sized by
- * fractional Kelly and by the depth that keeps the marginal edge above minEdge.
+ * what the window's fractional Kelly target leaves after the open lots on that side, and by the depth that
+ * keeps the marginal edge above minEdge.
  */
 export function planTrades(x: PlanInput): Plan {
   const rate = x.market.feeRate;
@@ -139,16 +135,19 @@ export function planTrades(x: PlanInput): Plan {
   const sideBlock = firstBlock(sideGates);
   if (sideBlock) return done(sideBlock);
 
-  const stake = kellyStakeUsd({ p: pOf(side), price: top.price, rate, equityUsd: x.equityUsd, rules: r });
-  const caps: Array<[ReasonCode, number]> = [
-    ["NO_CASH", x.cashUsd],
-    ["WINDOW_SPEND_CAP", r.maxWindowSpendUsd - x.window.spentUsd],
-    ["EXPOSURE_CAP", x.exposureHeadroomUsd],
+  const target = kellyTargetUsd({ p: pOf(side), price: top.price, rate, equityUsd: x.equityUsd, kellyFraction: r.kellyFraction });
+  const held = x.openLots.filter((l) => l.side === side).reduce((s, l) => s + lotCostUsd(l), 0);
+  const caps: Array<[ReasonCode, number, string]> = [
+    ["KELLY_FILLED", target - held, `Kelly target ${usd(target)} - ${usd(held)} open on ${side}`],
+    ["NO_CASH", x.cashUsd, "cash"],
+    ["WINDOW_SPEND_CAP", r.maxWindowSpendUsd - x.window.spentUsd, "window spend left"],
+    ["EXPOSURE_CAP", x.exposureHeadroomUsd, "exposure headroom"],
   ];
-  const [bindCode, room] = caps.reduce((a, b) => (b[1] < a[1] ? b : a));
-  if (room < r.minTradeUsd) return done({ code: bindCode, detail: `${usd(room)} room < min trade ${usd(r.minTradeUsd)}` });
+  const [bindCode, room, what] = caps.reduce((a, b) => (b[1] < a[1] ? b : a));
+  if (room < r.minTradeUsd) return done({ code: bindCode, detail: `${what} = ${usd(room)} < min trade ${usd(r.minTradeUsd)}` });
+  const stake = Math.min(r.maxTradeUsd, room);
   const w = walkLevels(x.market.bySide[side].asks, {
-    rate, maxShares: Infinity, maxSpendUsd: Math.min(stake, room), take: (px) => evBuyAt(side, px) > r.minEdge,
+    rate, maxShares: Infinity, maxSpendUsd: stake, take: (px) => evBuyAt(side, px) > r.minEdge,
   });
   const cost = w ? w.notionalUsd + w.feeUsd : 0;
   if (!w || cost < r.minTradeUsd)

@@ -28,10 +28,15 @@ the start second, and otherwise does not trade.
    (`rate` from the market's Gamma `feeSchedule`; no fee schedule, no trade):
    - close a lot while `bid - fee(bid) - p_final > EXIT_EDGE` (selling beats holding), walking the bids level by
      level; a close can be partial;
-   - then open at most one lot on the side with `p_final - ask - fee(ask) > MIN_EDGE`, if the entry cap, cooldown,
-     window spend, exposure, time range, kill switches and Jev's `data_suspect` allow it and no lot is open on the
-     other side. The stake is fractional Kelly on the paper bankroll, clamped to `[MIN_TRADE_USD, MAX_TRADE_USD]`,
-     and the buy walks the asks only while the marginal edge holds (`THIN_BOOK` below `MIN_TRADE_USD`).
+   - then open at most one lot on the side with `p_final - ask - fee(ask) > MIN_EDGE`, if the code fair value alone
+     also gives `fair - ask - fee(ask) > 0` (`FAIR_DISAGREES` otherwise), the entry cap, cooldown, window spend,
+     exposure, time range, kill switches and Jev's `data_suspect` allow it and no lot is open on the other side.
+     Fractional Kelly sets the target cost of all lots on that outcome in the window; an open buys what the open
+     lots leave of it, at most `MAX_TRADE_USD` (`KELLY_FILLED` below `MIN_TRADE_USD`), and the buy walks the asks
+     only while the marginal edge holds (`THIN_BOOK` below `MIN_TRADE_USD`).
+   - mid comes only from the live book: each side's best bid/ask is its own, else the complement token's
+     (`1 - opposite ask/bid`). Without a two-sided book there is no mid and the tick does not trade
+     (`NO_TWO_SIDED_BOOK`).
    Lots still open at window end are held to resolution.
 5. **Safety** (`src/session.ts`, `src/book.ts`, `src/risk.ts`): each lot id is allocated and its order written to
    `positions.json` as "in doubt" *before* it is sent, so no lot id is ever sent twice across errors or restarts and an

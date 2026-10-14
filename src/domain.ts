@@ -111,6 +111,7 @@ export type ReasonCode =
   | "NO_CASH"
   | "WINDOW_SPEND_CAP"
   | "EXPOSURE_CAP"
+  | "KELLY_FILLED"
   | "THIN_BOOK"
   | "NO_PRICE_TO_BEAT"
   | "STALE_INPUTS"
