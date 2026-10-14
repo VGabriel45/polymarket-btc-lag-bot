@@ -1,0 +1,72 @@
+/** Signal gating: one pure decision per fair-value update. */
+import { midOf, topOf, type BookState } from "./book.js";
+import { computeFair, type FairSnapshot, type FairStore } from "./fair.js";
+
+export type LagConfig = {
+  theta: number;
+  maxPerWindow: number;
+  latencyMs: number;
+  slippage: number;
+  stakeUsd: number;
+  volScale: number;
+  minLeftSec: number;
+  maxLeftSec: number;
+  maxChainlinkAgeMs: number;
+  maxBinanceAgeMs: number;
+};
+
+export const DEFAULT_CONFIG: LagConfig = {
+  theta: 0.2, maxPerWindow: 1, latencyMs: 250, slippage: 0.02, stakeUsd: 100, volScale: 1.2,
+  minLeftSec: 10, maxLeftSec: 290, maxChainlinkAgeMs: 5_000, maxBinanceAgeMs: 2_000,
+};
+
+export type SkipReason =
+  | "OUT_OF_TIME_RANGE"
+  | "NO_BEAT"
+  | "CHAINLINK_STALE"
+  | "BINANCE_STALE"
+  | "BOOK_NOT_TWO_SIDED"
+  | "NO_BASIS"
+  | "NO_SIGMA"
+  | "WINDOW_CAP"
+  | "BELOW_THETA";
+
+export type Side = "UP" | "DOWN";
+
+export type DecisionInput = {
+  nowMs: number;
+  window: { slug: string; endMs: number };
+  beat: number | null;
+  store: FairStore;
+  up: BookState | null;
+  down: BookState | null;
+  /** Signals already taken in this window. */
+  entered: number;
+};
+
+export type Decision =
+  | { kind: "signal"; side: Side; gap: number; upMid: number; decisionAsk: number; fair: FairSnapshot }
+  | { kind: "skip"; reason: SkipReason; gap: number | null; upMid: number | null; fair: FairSnapshot | null };
+
+export function decide(x: DecisionInput, cfg: LagConfig): Decision {
+  const upMid = midOf(x.up);
+  const skip = (reason: SkipReason, fair: FairSnapshot | null = null): Decision => ({
+    kind: "skip", reason, fair, upMid, gap: fair && upMid != null ? fair.fair - upMid : null,
+  });
+  const left = (x.window.endMs - x.nowMs) / 1000;
+  if (x.beat == null) return skip("NO_BEAT");
+  const f = computeFair(x.store, x.nowMs, { endMs: x.window.endMs, beat: x.beat }, cfg.volScale);
+  const fair = "missing" in f ? null : f;
+  if (left < cfg.minLeftSec || left > cfg.maxLeftSec) return skip("OUT_OF_TIME_RANGE", fair);
+  const cl = x.store.latestChainlink(x.nowMs);
+  if (!cl || x.nowMs - cl.tsMs > cfg.maxChainlinkAgeMs) return skip("CHAINLINK_STALE", fair);
+  const bn = x.store.midAt(x.nowMs);
+  if (!bn || x.nowMs - bn.rxMs > cfg.maxBinanceAgeMs) return skip("BINANCE_STALE", fair);
+  if (upMid == null || midOf(x.down) == null) return skip("BOOK_NOT_TWO_SIDED", fair);
+  if ("missing" in f) return skip(f.missing === "SIGMA" ? "NO_SIGMA" : f.missing === "BASIS" ? "NO_BASIS" : "BINANCE_STALE");
+  if (x.entered >= cfg.maxPerWindow) return skip("WINDOW_CAP", f);
+  const gap = f.fair - upMid;
+  if (Math.abs(gap) <= cfg.theta) return skip("BELOW_THETA", f);
+  const side: Side = gap > 0 ? "UP" : "DOWN";
+  return { kind: "signal", side, gap, upMid, decisionAsk: topOf(side === "UP" ? x.up : x.down).ask!, fair: f };
+}
