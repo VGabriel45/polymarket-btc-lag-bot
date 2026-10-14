@@ -351,7 +351,7 @@ export class WindowSession {
     const cash = cashUsd(this.cfg.startingBalanceUsd, this.ledger, this.book);
     const exposure = exposureUsd(this.book);
     const plan = planTrades({
-      market: m, pFinalUp: pf.p, secondsLeft: x.secondsLeft, nowMs: x.nowMs, rules: r,
+      market: m, pFinalUp: pf.p, fairPUp: fair, secondsLeft: x.secondsLeft, nowMs: x.nowMs, rules: r,
       openLots: openLots(this.book, m.eventSlug), window: windowStats(this.book, m.eventSlug),
       inDoubt: this.book.inDoubt.filter((o) => o.slug === m.eventSlug).map((o) => o.lotId),
       cashUsd: cash, equityUsd: equityUsd(cash, this.book, (l) => (l.slug === m.eventSlug ? markPrice(m, l.side) : null)),

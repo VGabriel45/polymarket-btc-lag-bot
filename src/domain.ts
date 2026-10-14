@@ -97,6 +97,7 @@ export type TradeIntent =
 export type ReasonCode =
   | "OPENED"
   | "NO_EDGE"
+  | "FAIR_DISAGREES"
   | "NO_ASKS"
   | "NO_TWO_SIDED_BOOK"
   | "NO_FEE_SCHEDULE"

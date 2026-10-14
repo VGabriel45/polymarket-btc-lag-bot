@@ -2,7 +2,8 @@
  * Multi-lot trade policy. With p_S the calibrated p_final of side S and fee(x) = rate*x*(1-x) per share:
  *   evBuy(S)  = p_S - ask - fee(ask)          (buy and hold to resolution)
  *   evSell(S) = (bid - fee(bid)) - p_S        (sell an open lot now instead of holding it)
- * Open lots are sold while evSell > exitEdge; a lot is opened while evBuy > minEdge and every gate allows it.
+ * Open lots are sold while evSell > exitEdge; a lot is opened while evBuy > minEdge, the code fair value alone
+ * also prices the side above ask + fee, and every gate allows it.
  */
 import type { BookLevel, DomainMarket, LotId, OpenLot, Plan, Reason, ReasonCode, Side, TradeIntent, TradeRules } from "./domain.js";
 import type { WindowStats } from "./book.js";
@@ -12,6 +13,8 @@ import { takerFeePerShare } from "./edge/settle.js";
 export type PlanInput = {
   market: DomainMarket;
   pFinalUp: number;
+  /** Code fair value of UP, independent of the market: an open also needs it to price the side above its cost. */
+  fairPUp: number;
   secondsLeft: number;
   nowMs: number;
   rules: TradeRules;
@@ -42,6 +45,16 @@ export function kellyStakeUsd(x: {
   const c = x.price + takerFeePerShare(x.price, x.rate);
   const f = c < 1 ? (x.p - c) / (1 - c) : 0;
   return Math.min(x.rules.maxTradeUsd, Math.max(x.rules.minTradeUsd, x.rules.kellyFraction * f * x.equityUsd));
+}
+
+/** A rule that blocks an open: the detail when it blocks, null when it allows. Tables run in order. */
+type Gate = [ReasonCode, () => string | null];
+function firstBlock(gates: ReadonlyArray<Gate>): Reason | null {
+  for (const [code, blocked] of gates) {
+    const detail = blocked();
+    if (detail != null) return { code, detail };
+  }
+  return null;
 }
 
 const SIDES: readonly Side[] = ["UP", "DOWN"];
@@ -90,7 +103,7 @@ export function planTrades(x: PlanInput): Plan {
   }
   const done = (reason: Reason, open?: TradeIntent): Plan => ({ intents: open ? [...closes, open] : closes, reason, evBuy });
 
-  const gates: Array<[ReasonCode, () => string | null]> = [
+  const gates: Gate[] = [
     ["KILL_SWITCH", () => x.halt],
     ["ORDER_IN_DOUBT", () => (x.inDoubt.length ? `order ${x.inDoubt[0]} has unknown state` : null)],
     ["OUT_OF_TIME_RANGE", () => (x.secondsLeft < r.minSecondsToEnter || x.secondsLeft > r.maxSecondsToEnter
@@ -105,19 +118,26 @@ export function planTrades(x: PlanInput): Plan {
       return since < r.entryCooldownSec ? `${since.toFixed(1)}s since last entry < ${r.entryCooldownSec}s` : null;
     }],
   ];
-  for (const [code, blocked] of gates) {
-    const detail = blocked();
-    if (detail != null) return done({ code, detail });
-  }
+  const accountBlock = firstBlock(gates);
+  if (accountBlock) return done(accountBlock);
 
   const priced = SIDES.filter((s) => evBuy[s] != null);
   if (!priced.length) return done({ code: "NO_ASKS", detail: "no asks on either side" });
   const side = priced.reduce((a, b) => (evBuy[b]! > evBuy[a]! ? b : a));
   const top = x.market.bySide[side].asks[0]!;
-  if (evBuy[side]! <= r.minEdge)
-    return done({ code: "NO_EDGE", detail: `${side} p=${pOf(side).toFixed(3)} - ask ${top.price.toFixed(3)} - fee = ${evBuy[side]!.toFixed(3)} <= ${r.minEdge}` });
-  if (stillOpen.some((l) => l.side === opposite(side)))
-    return done({ code: "OPPOSITE_SIDE", detail: `${side} has edge but ${opposite(side)} lots are open` });
+  const fairS = side === "UP" ? x.fairPUp : 1 - x.fairPUp;
+  const fairEv = fairS - top.price - fee(top.price);
+  const sideGates: Gate[] = [
+    ["NO_EDGE", () => (evBuy[side]! <= r.minEdge
+      ? `${side} p=${pOf(side).toFixed(3)} - ask ${top.price.toFixed(3)} - fee = ${evBuy[side]!.toFixed(3)} <= ${r.minEdge}`
+      : null)],
+    ["FAIR_DISAGREES", () => (fairEv <= 0
+      ? `${side} fair=${fairS.toFixed(3)} - ask ${top.price.toFixed(3)} - fee ${fee(top.price).toFixed(4)} = ${fairEv.toFixed(3)} <= 0`
+      : null)],
+    ["OPPOSITE_SIDE", () => (stillOpen.some((l) => l.side === opposite(side)) ? `${side} has edge but ${opposite(side)} lots are open` : null)],
+  ];
+  const sideBlock = firstBlock(sideGates);
+  if (sideBlock) return done(sideBlock);
 
   const stake = kellyStakeUsd({ p: pOf(side), price: top.price, rate, equityUsd: x.equityUsd, rules: r });
   const caps: Array<[ReasonCode, number]> = [

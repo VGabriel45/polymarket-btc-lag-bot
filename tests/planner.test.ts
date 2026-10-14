@@ -20,7 +20,7 @@ function lot(n: number, side: Side, shares: number, entryPrice: number): OpenLot
 /** UP ask 0.60 with p_UP 0.70: evBuy(UP) = 0.70 - 0.60 - 0.0168 = 0.0832 > minEdge. */
 function input(o: Partial<PlanInput> = {}): PlanInput {
   return {
-    market: mkMarket({ upAsk: 0.6, downAsk: 0.41 }), pFinalUp: 0.7, secondsLeft: 150, nowMs: NOW, rules: RULES, openLots: [],
+    market: mkMarket({ upAsk: 0.6, downAsk: 0.41 }), pFinalUp: 0.7, fairPUp: 0.7, secondsLeft: 150, nowMs: NOW, rules: RULES, openLots: [],
     window: { entries: 0, spentUsd: 0, lastEntryMs: null, realizedUsd: 0 }, inDoubt: [], cashUsd: 10_000, equityUsd: 10_000,
     exposureHeadroomUsd: 3000, halt: null, dataSuspect: null, ...o,
   };
@@ -64,6 +64,19 @@ test("refuses to open when a gate blocks, and opens just past it", () => {
   }
   const capped = opens(planTrades(input({ window: { entries: 1, spentUsd: 2850, lastEntryMs: null, realizedUsd: 0 } })))[0]!;
   assert.ok(capped.shares * 0.6168 <= 150 + 1e-9, "spend after the open stays within MAX_WINDOW_SPEND_USD");
+});
+
+test("opens only when the code fair value also prices the side above ask + fee", () => {
+  // btc-updown-5m-1791968100: the calibrator said p_UP 0.16 off a phantom mid, the code fair value said 0.02.
+  const market = mkMarket({ upAsk: 0.036, downAsk: 0.97, asks: { UP: [{ price: 0.036, size: 10_000 }, { price: 0.049, size: 10_000 }] } });
+  const lost = planTrades(input({ market, pFinalUp: 0.16, fairPUp: 0.02 }));
+  assert.equal(lost.reason.code, "FAIR_DISAGREES");
+  assert.equal(lost.reason.detail, `UP fair=0.020 - ask 0.036 - fee ${fee(0.036).toFixed(4)} = ${(0.02 - 0.036 - fee(0.036)).toFixed(3)} <= 0`);
+  assert.equal(opens(lost).length, 0);
+  assert.equal(opens(planTrades(input({ market, pFinalUp: 0.16, fairPUp: 0.04 }))).length, 1, "0.04 - 0.036 - 0.0024 > 0");
+  const down = planTrades(input({ market: mkMarket({ upAsk: 0.6, downAsk: 0.2 }), pFinalUp: 0.5, fairPUp: 0.8 }));
+  assert.equal(down.reason.code, "FAIR_DISAGREES", "fair_DOWN 0.2 - ask 0.2 - fee <= 0");
+  assert.ok(down.reason.detail.startsWith("DOWN fair=0.200"), down.reason.detail);
 });
 
 test("never opens against a lot still open on the other side", () => {
