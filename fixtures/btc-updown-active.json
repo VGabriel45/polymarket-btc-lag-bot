@@ -15,7 +15,35 @@
       "bestBid": 0.53,
       "bestAsk": 0.55,
       "spread": 0.02,
-      "lastTrade": 0.54
+      "lastTrade": 0.54,
+      "bids": [
+        {
+          "price": 0.53,
+          "size": 250
+        },
+        {
+          "price": 0.52,
+          "size": 600
+        },
+        {
+          "price": 0.51,
+          "size": 1200
+        }
+      ],
+      "asks": [
+        {
+          "price": 0.55,
+          "size": 250
+        },
+        {
+          "price": 0.56,
+          "size": 600
+        },
+        {
+          "price": 0.57,
+          "size": 1200
+        }
+      ]
     },
     "DOWN": {
       "tokenId": "2222222222222222222222222222222222222222222222222222222222222222",
@@ -24,7 +52,35 @@
       "bestBid": 0.45,
       "bestAsk": 0.47,
       "spread": 0.02,
-      "lastTrade": 0.46
+      "lastTrade": 0.46,
+      "bids": [
+        {
+          "price": 0.45,
+          "size": 250
+        },
+        {
+          "price": 0.44,
+          "size": 600
+        },
+        {
+          "price": 0.43,
+          "size": 1200
+        }
+      ],
+      "asks": [
+        {
+          "price": 0.47,
+          "size": 250
+        },
+        {
+          "price": 0.48,
+          "size": 600
+        },
+        {
+          "price": 0.49,
+          "size": 1200
+        }
+      ]
     }
   },
   "feeRate": 0.07,

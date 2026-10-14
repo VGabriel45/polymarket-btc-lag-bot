@@ -14,6 +14,9 @@ export function isoAt(ms: number): IsoTime {
   return asIsoTime(new Date(ms).toISOString());
 }
 
+/** One price level of a CLOB book side. */
+export type BookLevel = { price: number; size: number };
+
 export type Freshness = { pulledAt: IsoTime; ageMs: number };
 export type Sample<T> = { value: T; freshness: Freshness; source: "live" | "fixture" | "stub" | "recorded" };
 
@@ -42,6 +45,9 @@ export type DomainMarket = {
       bestAsk: number | null;
       spread: number | null;
       lastTrade: number | null;
+      /** Top levels of the CLOB book, best first (bids descending, asks ascending). */
+      bids: ReadonlyArray<BookLevel>;
+      asks: ReadonlyArray<BookLevel>;
     }
   >;
 };
@@ -64,6 +70,83 @@ export type OpenPosition = {
   slug: string;
 };
 export type Position = { kind: "flat" } | OpenPosition;
+
+export type LotId = string & { readonly __brand: "LotId" };
+export function lotIdOf(slug: string, n: number): LotId {
+  return `${slug}:${n}` as LotId;
+}
+
+type LotFields = {
+  id: LotId;
+  slug: string;
+  side: Side;
+  tokenId: TokenId;
+  shares: number;
+  entryPrice: number;
+  entryFeeUsd: number;
+  openedAt: IsoTime;
+};
+/** Shares bought by one OPEN. A partial close shrinks it; leftovers at window end are held to resolution. */
+export type OpenLot = LotFields & { kind: "open" };
+/** A closed slice of a lot (sold early, or settled at 1/0). Partial closes give several slices one lot id. */
+export type ClosedLot = LotFields & { kind: "closed"; exitPrice: number; exitFeeUsd: number; closedAt: IsoTime; pnlUsd: number };
+export type Lot = OpenLot | ClosedLot;
+
+/** An order whose outcome is not recorded yet. Persisted before sending; its lot id is never sent again. */
+export type InDoubtOrder = { lotId: LotId; op: "OPEN" | "CLOSE"; side: Side; tokenId: TokenId; shares: number; price: number; at: IsoTime };
+
+/**
+ * Everything the session owns about its trades: open lots of every window, closed slices of the current
+ * window, the last lot number allocated per window, and the orders sent but not yet recorded.
+ */
+export type Book = { lots: Lot[]; seq: Record<string, number>; inDoubt: InDoubtOrder[] };
+
+export type TradeIntent =
+  | { kind: "OPEN"; side: Side; shares: number; price: number; ev: number; why: string }
+  | { kind: "CLOSE"; lotId: LotId; shares: number; price: number; ev: number; why: string };
+
+export type ReasonCode =
+  | "OPENED"
+  | "NO_EDGE"
+  | "NO_ASKS"
+  | "NO_FEE_SCHEDULE"
+  | "OUT_OF_TIME_RANGE"
+  | "KILL_SWITCH"
+  | "DATA_SUSPECT"
+  | "ORDER_IN_DOUBT"
+  | "ENTRY_CAP"
+  | "COOLDOWN"
+  | "OPPOSITE_SIDE"
+  | "NO_CASH"
+  | "WINDOW_SPEND_CAP"
+  | "EXPOSURE_CAP"
+  | "THIN_BOOK"
+  | "NO_PRICE_TO_BEAT"
+  | "STALE_INPUTS"
+  | "MARKET_UNAVAILABLE"
+  | "SETTLING";
+export type Reason = { code: ReasonCode; detail: string };
+
+/** One tick's plan: closes first, then at most one open. `reason` explains the open decision. */
+export type Plan = { intents: TradeIntent[]; reason: Reason; evBuy: Record<Side, number | null> | null };
+
+/** Planner rules from config. USD amounts are bankroll dollars. */
+export type TradeRules = {
+  /** Required expected profit per share after the taker fee, over the ask. */
+  minEdge: number;
+  /** Close when (bid - fee) beats the expected hold value by more than this, per share. */
+  exitEdge: number;
+  minSecondsToEnter: number;
+  maxSecondsToEnter: number;
+  maxEntriesPerWindow: number;
+  maxWindowSpendUsd: number;
+  entryCooldownSec: number;
+  kellyFraction: number;
+  minTradeUsd: number;
+  maxTradeUsd: number;
+  /** Veto opens when Jev's data_suspect exceeds this. */
+  dataSuspectVeto: number;
+};
 
 export type IntendedOrder = {
   side: "BUY" | "SELL";

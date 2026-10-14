@@ -7,6 +7,7 @@ import {
 } from "../../domain.js";
 import {
   activeBtcUpDownSlug,
+  bookLevels,
   domainMarketFromGamma,
   fetchJson,
   type ClobSideQuotes,
@@ -40,53 +41,17 @@ function numField(v: unknown, key: string): number | null {
 
 const CLOB_TIMEOUT_MS = 4_000;
 
-/** One /book call per token (with a hard timeout); mid = (bid+ask)/2 of the real top of book. */
+/** One /book call per token (with a hard timeout): top levels with sizes; mid = (bid+ask)/2 of the real top. */
 async function clobQuotes(tokenId: string): Promise<ClobSideQuotes> {
   const book = await fetchJson(`${CLOB_HOST}/book?token_id=${encodeURIComponent(tokenId)}`, {
     signal: AbortSignal.timeout(CLOB_TIMEOUT_MS),
   });
-  const { bestBid, bestAsk } = bestBidAskFromBook(book);
+  const { bids, asks } = bookLevels(book);
+  const bestBid = bids[0]?.price ?? null;
+  const bestAsk = asks[0]?.price ?? null;
   const mid = bestBid != null && bestAsk != null ? (bestBid + bestAsk) / 2 : null;
   const spread = bestBid != null && bestAsk != null ? bestAsk - bestBid : null;
-  const lastTrade = numField(book, "last_trade_price");
-  return { mid, spread, lastTrade, bestBid, bestAsk };
-}
-
-/** CLOB books are often worst-first. Take the actual top of book. */
-export function bestBidAskFromBook(book: unknown): {
-  bestBid: number | null;
-  bestAsk: number | null;
-} {
-  if (book == null || typeof book !== "object") {
-    return { bestBid: null, bestAsk: null };
-  }
-  const o = book as {
-    bids?: unknown;
-    asks?: unknown;
-    market?: string;
-  };
-  const bids = priceLevels(o.bids);
-  const asks = priceLevels(o.asks);
-  return {
-    bestBid: bids.length > 0 ? Math.max(...bids) : null,
-    bestAsk: asks.length > 0 ? Math.min(...asks) : null,
-  };
-}
-
-function priceLevels(raw: unknown): number[] {
-  if (!Array.isArray(raw)) return [];
-  const out: number[] = [];
-  for (const row of raw) {
-    let p: number | null = null;
-    if (typeof row === "number") p = row;
-    else if (typeof row === "string") p = Number(row);
-    else if (Array.isArray(row) && row.length > 0) p = Number(row[0]);
-    else if (row != null && typeof row === "object" && "price" in row) {
-      p = Number((row as { price: unknown }).price);
-    }
-    if (p != null && Number.isFinite(p) && p > 0 && p <= 1) out.push(p);
-  }
-  return out;
+  return { mid, spread, lastTrade: numField(book, "last_trade_price"), bestBid, bestAsk, bids, asks };
 }
 
 async function sampleForSlug(slug: string): Promise<Sample<DomainMarket>> {

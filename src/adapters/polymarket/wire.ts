@@ -1,6 +1,7 @@
 import {
   asIsoTime,
   asTokenId,
+  type BookLevel,
   type DomainMarket,
   type IsoTime,
   type Side,
@@ -39,6 +40,9 @@ export type ClobSideQuotes = {
   lastTrade: number | null;
   bestBid: number | null;
   bestAsk: number | null;
+  /** Best first. */
+  bids: BookLevel[];
+  asks: BookLevel[];
 };
 
 const WINDOW_SEC = 300;
@@ -167,6 +171,8 @@ export function domainMarketFromGamma(
       lastTrade: null,
       bestBid: null,
       bestAsk: null,
+      bids: [],
+      asks: [],
     };
     const gammaPx = mappedPrices?.[side] ?? null;
     const mid = q.mid ?? gammaPx ?? 0.5;
@@ -180,6 +186,8 @@ export function domainMarketFromGamma(
       bestAsk,
       spread: q.spread,
       lastTrade: q.lastTrade,
+      bids: bestBid == null ? [] : q.bids,
+      asks: bestAsk == null ? [] : q.asks,
     };
   }
 
@@ -243,12 +251,36 @@ export function domainMarketFromDomainJson(raw: unknown): DomainMarket {
       UP: {
         ...o.bySide.UP,
         tokenId: asTokenId(String(o.bySide.UP.tokenId)),
+        bids: levelsOf(o.bySide.UP.bids),
+        asks: levelsOf(o.bySide.UP.asks),
       },
       DOWN: {
         ...o.bySide.DOWN,
         tokenId: asTokenId(String(o.bySide.DOWN.tokenId)),
+        bids: levelsOf(o.bySide.DOWN.bids),
+        asks: levelsOf(o.bySide.DOWN.asks),
       },
     },
+  };
+}
+
+function levelsOf(raw: unknown): BookLevel[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((l) => {
+    const price = toNum((l as { price?: unknown })?.price), size = toNum((l as { size?: unknown })?.size);
+    return price != null && size != null && price > 0 && price < 1 && size > 0 ? [{ price, size }] : [];
+  });
+}
+
+/** Keep at most this many levels per book side. */
+export const BOOK_DEPTH = 10;
+
+/** CLOB /book rows ({price, size} strings, often worst-first) -> sorted levels, best first, top BOOK_DEPTH. */
+export function bookLevels(book: unknown): { bids: BookLevel[]; asks: BookLevel[] } {
+  const o = (book ?? {}) as { bids?: unknown; asks?: unknown };
+  return {
+    bids: levelsOf(o.bids).sort((a, b) => b.price - a.price).slice(0, BOOK_DEPTH),
+    asks: levelsOf(o.asks).sort((a, b) => a.price - b.price).slice(0, BOOK_DEPTH),
   };
 }
 

@@ -27,6 +27,9 @@ const NO_JEV = process.argv.includes("--no-jev");
 if (!ticksPath || !resPath) throw new Error("usage: forward-replay.ts <ticks.jsonl> <resolutions.json>");
 loadDotEnv();
 
+/** The recorder kept only top-of-book prices, so each side is replayed as one level of this many shares. */
+const RECORDED_TOP_SIZE = 1000;
+
 const ticks: Tick[] = readFileSync(ticksPath, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((t: Tick) => t.at >= FROM);
 const res: Record<string, Res> = JSON.parse(readFileSync(resPath, "utf8"));
 let clock = ticks[0]!.at;
@@ -39,6 +42,8 @@ const market = (slug: string, t: Tick | null, closed: boolean): DomainMarket => 
   const side = (top: Top | null | undefined, id: string, label: string) => ({
     tokenId: asTokenId(`${slug}:${id}`), outcomeLabel: label, mid: top?.bid != null && top?.ask != null ? (top.bid + top.ask) / 2 : 0.5,
     bestBid: top?.bid ?? null, bestAsk: top?.ask ?? null, spread: top?.bid != null && top?.ask != null ? top.ask - top.bid : null, lastTrade: null,
+    bids: top?.bid != null ? [{ price: top.bid, size: RECORDED_TOP_SIZE }] : [],
+    asks: top?.ask != null ? [{ price: top.ask, size: RECORDED_TOP_SIZE }] : [],
   });
   return {
     eventSlug: slug, question: slug, conditionId: slug, endsAt: null, volume24hUsd: 0, closed, active: !closed,
