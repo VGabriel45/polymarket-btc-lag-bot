@@ -1,12 +1,16 @@
 {
-  "fittedAt": "placeholder",
-  "trainWindows": "none",
-  "volScale": 1,
-  "wFairMid": [0, 0, 1],
+  "fittedAt": "2026-10-14T07:46:07.283Z",
+  "trainWindows": "2026-09-16T00:00:00.000Z..2026-09-16T23:05:00.000Z (272)",
+  "volScale": 1.2,
+  "wFairMid": [
+    0.12798699123640137,
+    0.11840668001053858,
+    0.9042924969452816
+  ],
   "wFairMidJev": null,
-  "minEdge": 0.03,
-  "minSecondsToEnter": 30,
-  "maxSecondsToEnter": 240,
+  "minEdge": 0,
+  "minSecondsToEnter": 15,
+  "maxSecondsToEnter": 285,
   "dataSuspectVeto": 0.7,
-  "note": "placeholder = market mid (no edge); overwritten by npm run backtest"
+  "note": "policy calibrated fair+mid picked on train PnL (16.71 USD); see data/research/report.md for held-out results"
 }
