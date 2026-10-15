@@ -121,3 +121,15 @@ test("headless line: same fields and formatting as the per-second console line",
   );
   assert.equal(headlessLine({ ...mkSnapshot(), window: null }).slice(9, 30), "w=---- left=-s fair= ");
 });
+
+test("withVerdict: closed-book bets show likely won/lost and its P&L from the last price, expected P&L when undecided", async () => {
+  const { withVerdict } = await import("../src/lag/snapshot.js");
+  const base = {
+    id: "w#1", slug: "w", side: "UP" as const, tokenId: "t", shares: 200, avgPrice: 0.4, costUsd: 80, feeUsd: 1, openedAtMs: 0, signalId: "w#1",
+    status: "awaiting" as const, bid: null, valueUsd: null, unrealizedUsd: null, paysIfWinUsd: 120, winChance: null,
+  };
+  assert.deepEqual([withVerdict(base, 0.97).likely, withVerdict(base, 0.97).likelyPnlUsd], ["won", 120]);
+  assert.deepEqual([withVerdict(base, 0.02).likely, withVerdict(base, 0.02).likelyPnlUsd], ["lost", -80]);
+  assert.deepEqual([withVerdict(base, 0.5).likely, withVerdict(base, 0.5).likelyPnlUsd], [null, 200 * 0.5 - 80]);
+  assert.deepEqual([withVerdict(base, null).likely, withVerdict(base, null).likelyPnlUsd], [null, null]);
+});

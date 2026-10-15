@@ -192,10 +192,17 @@ function windowPanel(snap, reasonText) {
 function positions(list) {
   if (!list.length) { $("positions").innerHTML = `<div class="empty">No open bets. The bot bets when the gap crosses a yellow line.</div>`; return; }
   $("positions").innerHTML = `<table><tr><th>Window</th><th>Side</th><th class="r">Staked</th><th class="r">Price</th><th class="r">Worth now</th><th class="r">P&L now</th><th class="r">Pays if win</th><th class="r">Win chance</th></tr>`
-    + list.map((p) => `<tr><td>${winLabel(p.slug)}${p.status === "awaiting" ? ' <span class="muted">(waiting for result)</span>' : ""}</td><td>${p.side}</td>
+    + list.map((p) => {
+      const closed = p.status === "awaiting" || p.winChance == null;
+      const chance = p.winChance ?? p.lastWinChance;
+      const verdict = p.likely === "won" ? ' <span class="good">· likely WON</span>' : p.likely === "lost" ? ' <span class="bad">· likely LOST</span>' : "";
+      const pnl = p.unrealizedUsd ?? p.likelyPnlUsd;
+      const pnlCell = pnl == null ? "—" : `${sUsd(pnl)}${p.unrealizedUsd == null ? (p.likely ? "" : " exp.") : ""}`;
+      return `<tr><td>${winLabel(p.slug)}${p.status === "awaiting" ? ' <span class="muted">(waiting for result)</span>' : ""}${verdict}</td><td>${p.side}</td>
       <td class="r">${usd(p.costUsd)}</td><td class="r">${p.avgPrice.toFixed(3)}</td><td class="r">${p.valueUsd == null ? "—" : usd(p.valueUsd)}</td>
-      <td class="r ${tone(p.unrealizedUsd ?? 0)}">${p.unrealizedUsd == null ? "—" : sUsd(p.unrealizedUsd)}</td><td class="r good">${sUsd(p.paysIfWinUsd)}</td>
-      <td class="r">${p.winChance == null ? "—" : pct(p.winChance)}</td></tr>`).join("") + `</table>`;
+      <td class="r ${tone(pnl ?? 0)}">${pnlCell}</td><td class="r good">${sUsd(p.paysIfWinUsd)}</td>
+      <td class="r">${chance == null ? "—" : pct(chance) + (closed && p.winChance == null ? " (last)" : "")}</td></tr>`;
+    }).join("") + `</table>`;
 }
 
 function trades(list, start, totalPnl) {

@@ -36,7 +36,22 @@ export type PositionView = Position & {
   unrealizedUsd: number | null;
   paysIfWinUsd: number;
   winChance: number | null;
+  /** For bets whose book has closed: the last win chance seen while it traded, the verdict it implies (>= 0.95 won,
+   * <= 0.05 lost) and the P&L that verdict means, or the expected P&L at that chance when undecided. */
+  lastWinChance: number | null;
+  likely: "won" | "lost" | null;
+  likelyPnlUsd: number | null;
 };
+
+/** Fill in the market's verdict for a bet from the last price seen before its book closed. */
+export type LivePositionView = Omit<PositionView, "lastWinChance" | "likely" | "likelyPnlUsd">;
+
+export function withVerdict(v: LivePositionView, lastSeen: number | null): PositionView {
+  const chance = v.winChance ?? lastSeen;
+  const likely = chance == null ? null : chance >= 0.95 ? "won" : chance <= 0.05 ? "lost" : null;
+  const likelyPnlUsd = chance == null ? null : likely === "won" ? v.paysIfWinUsd : likely === "lost" ? -v.costUsd : chance * v.shares - v.costUsd;
+  return { ...v, lastWinChance: lastSeen, likely, likelyPnlUsd };
+}
 
 export type Results = {
   trades: number;
@@ -119,7 +134,7 @@ export function feedsOf(ages: Record<FeedName, number | null>, cfg: LagConfig): 
   };
 }
 
-export function viewPosition(p: Position, nowMs: number, book: BookState | null): PositionView {
+export function viewPosition(p: Position, nowMs: number, book: BookState | null): LivePositionView {
   const t = topOf(book);
   const valueUsd = t.bid == null ? null : p.shares * t.bid;
   return {

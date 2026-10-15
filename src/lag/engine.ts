@@ -16,7 +16,7 @@ import { decide, orderLatencyMs, provisionalWon, stakeFor, stakePctFor, type Dec
 import { speedLine, speedSummary, type SpeedSignal } from "./speed.js";
 import { ledgerStats } from "./stats.js";
 import {
-  feedsOf, headlessLine, lagCheckOf, summarizeLedger, viewPosition, type Activity, type LagSnapshot, type SignalOutcome, type WindowView,
+  feedsOf, headlessLine, lagCheckOf, summarizeLedger, viewPosition, withVerdict, type Activity, type LagSnapshot, type SignalOutcome, type WindowView,
 } from "./snapshot.js";
 import { LagStore, settleDue, windowEndMs, type LedgerRow } from "./store.js";
 
@@ -544,7 +544,7 @@ export class LagEngine {
         book: this.lastClobRx ? nowMs - this.lastClobRx : null,
       }, this.cfg),
       window: w && this.windowView(w, nowMs, cl?.value ?? null),
-      positions: this.store.open().map((p) => viewPosition(p, nowMs, this.books.latest(p.tokenId))),
+      positions: this.store.open().map((p) => withVerdict(viewPosition(p, nowMs, this.books.latest(p.tokenId)), this.lastWinChance.get(p.id) ?? null)),
       results: summarizeLedger(this.store.ledgerRows(), this.cfg.startBalanceUsd),
       lagCheck: lagCheckOf([...this.signalHistory, ...this.pending.values()], this.orderLatencyMs()),
       activity: [...this.activity],
