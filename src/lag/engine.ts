@@ -158,6 +158,8 @@ export class LagEngine {
       setInterval(() => void this.measureClock(), 5 * 60_000),
       setInterval(() => this.logSummary(), SUMMARY_EVERY_MS),
     );
+    for (const r of [...this.store.ledgerRows()].sort((a, b) => a.settledAtMs - b.settledAtMs))
+      this.log(`LEDGER ${new Date(r.settledAtMs).toISOString().slice(0, 16)} ${r.side} cost ${r.costUsd.toFixed(2)} pnl ${r.pnlUsd.toFixed(2)}`);
     this.logSummary();
     if (this.onSnapshot) this.intervals.push(setInterval(() => this.publish(), PUBLISH_EVERY_MS));
     this.everySecond();
@@ -265,7 +267,16 @@ export class LagEngine {
     const rows = this.store.ledgerRows();
     const pnl = rows.reduce((s, r) => s + r.pnlUsd, 0), staked = rows.reduce((s, r) => s + r.costUsd, 0);
     const won = rows.filter((r) => r.pnlUsd > 0).length;
-    this.log(`RESULTS settled ${rows.length} won ${won} pnl ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} staked ${staked.toFixed(2)} open ${this.store.open().length}`);
+    let run = 0, peak = 0, maxDd = 0, streak = 0, worstStreak = 0;
+    for (const r of [...rows].sort((a, b) => a.settledAtMs - b.settledAtMs)) {
+      run += r.pnlUsd;
+      peak = Math.max(peak, run);
+      maxDd = Math.max(maxDd, peak - run);
+      streak = r.pnlUsd < 0 ? streak + 1 : 0;
+      worstStreak = Math.max(worstStreak, streak);
+    }
+    const worst = rows.reduce((m, r) => Math.min(m, r.pnlUsd), 0);
+    this.log(`RESULTS settled ${rows.length} won ${won} pnl ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} staked ${staked.toFixed(2)} open ${this.store.open().length} worst ${worst.toFixed(2)} longestLosingStreak ${worstStreak} maxDrawdown ${maxDd.toFixed(2)}`);
     const winner = new Map(this.store.outcomeRows().map((o) => [o.slug, o.winner] as const));
     this.log(speedLine(speedSummary(this.store.signalRows<SpeedSignal>(), winner)));
   }
