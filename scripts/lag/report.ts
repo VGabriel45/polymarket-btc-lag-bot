@@ -10,6 +10,8 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { createReadStream } from "node:fs";
 
+import { speedSummary } from "../../src/lag/speed.js";
+
 const argv = process.argv.slice(2);
 const DIR = resolve(argv.includes("--dir") ? argv[argv.indexOf("--dir") + 1]! : process.env.LAG_OUT || "data/lag-paper");
 
@@ -83,6 +85,13 @@ for (const [name, edges, key] of [["seconds left", LEFT, (s: Signal) => s.second
   });
 }
 
+{
+  const sp = speedSummary(signals, winner);
+  console.log(`\nspeed check: every resolved signal valued as an instant fill at the decision ask, held to settlement`);
+  console.log(`  filled at ${signals[0]?.latencyMs ?? 250}ms  n ${sp.filled.n}  won ${pct(sp.filled.won, sp.filled.n)}  pnl/share ${ci(sp.filled.perShare)}`);
+  console.log(`  missed            n ${sp.missed.n}  won ${pct(sp.missed.won, sp.missed.n)}  pnl/share ${ci(sp.missed.perShare)}`);
+  console.log(`  (missed clearly above filled = a faster bot would earn more; unresolved ${sp.unresolved})`);
+}
 console.log(`\nshadow comparison (same limit, held to settlement)`);
 const lats: [string, (s: Signal) => Priced | undefined][] = [
   [`${signals[0]?.latencyMs ?? 250}ms`, (s) => s.fill], ["1000ms", (s) => s.shadow["1000"]], ["3000ms", (s) => s.shadow["3000"]],

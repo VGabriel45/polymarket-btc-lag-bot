@@ -13,6 +13,7 @@ import { FairStore, type FairSnapshot } from "./fair.js";
 import { limitPrice, paperFill, type ArrivalBook, type FillResult } from "./fill.js";
 import { fetchWindow, windowStartSec, type WindowInfo } from "./gamma.js";
 import { decide, type Decision, type LagConfig, type Side } from "./signal.js";
+import { speedLine, speedSummary, type SpeedSignal } from "./speed.js";
 import {
   feedsOf, headlessLine, lagCheckOf, summarizeLedger, viewPosition, type Activity, type LagSnapshot, type SignalOutcome, type WindowView,
 } from "./snapshot.js";
@@ -31,7 +32,7 @@ export type EngineOptions = {
 const PUBLISH_EVERY_MS = 250;
 const ACTIVITY_KEEP = 50;
 
-const EVAL_EVERY_MS = 100;
+const SUMMARY_EVERY_MS = 30 * 60_000;
 const SAMPLE_EVERY_MS = 100;
 const SUBSCRIBE_AHEAD_MS = 20_000;
 const DROP_AFTER_END_MS = 40_000;
@@ -94,7 +95,6 @@ export class LagEngine {
   private readonly pending = new Map<string, SignalRecord>();
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
   private intervals: ReturnType<typeof setInterval>[] = [];
-  private lastEvalMs = 0;
   private lastDecision: Decision | null = null;
   private lastDecisionMs = 0;
   private lastTicker: { rxMs: number; bid: number; ask: number; mid: number } | null = null;
@@ -156,7 +156,9 @@ export class LagEngine {
       setInterval(() => void this.settle(), SETTLE_EVERY_MS),
       setInterval(() => this.flushLatency(), 60_000),
       setInterval(() => void this.measureClock(), 5 * 60_000),
+      setInterval(() => this.logSummary(), SUMMARY_EVERY_MS),
     );
+    this.logSummary();
     if (this.onSnapshot) this.intervals.push(setInterval(() => this.publish(), PUBLISH_EVERY_MS));
     this.everySecond();
     void this.settle();
@@ -223,10 +225,7 @@ export class LagEngine {
     }
     this.lastTicker = { rxMs, bid: m.bid, ask: m.ask, mid: m.mid };
     this.fair.addMid(rxMs, m.mid);
-    if (rxMs - this.lastEvalMs >= EVAL_EVERY_MS) {
-      this.lastEvalMs = rxMs;
-      this.evaluate(rxMs);
-    }
+    this.evaluate(rxMs);
   }
 
   private sampleBinance(): void {
@@ -259,6 +258,16 @@ export class LagEngine {
 
   private current(nowMs: number): Win | null {
     return this.windows.get(windowStartSec(nowMs)) ?? null;
+  }
+
+  /** Running results and the speed check as log lines, so a headless deploy can be read from its logs alone. */
+  private logSummary(): void {
+    const rows = this.store.ledgerRows();
+    const pnl = rows.reduce((s, r) => s + r.pnlUsd, 0), staked = rows.reduce((s, r) => s + r.costUsd, 0);
+    const won = rows.filter((r) => r.pnlUsd > 0).length;
+    this.log(`RESULTS settled ${rows.length} won ${won} pnl ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} staked ${staked.toFixed(2)} open ${this.store.open().length}`);
+    const winner = new Map(this.store.outcomeRows().map((o) => [o.slug, o.winner] as const));
+    this.log(speedLine(speedSummary(this.store.signalRows<SpeedSignal>(), winner)));
   }
 
   private evaluate(nowMs: number): void {

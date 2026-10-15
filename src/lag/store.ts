@@ -126,6 +126,10 @@ export class LagStore {
     return rows;
   }
 
+  outcomeRows(): Outcome[] {
+    return readLines<Outcome>(this.path("outcomes.jsonl"));
+  }
+
   /** Completed and interrupted signal records from earlier runs. */
   signalRows<T>(): T[] {
     return readLines<T>(this.path("signals.jsonl"));
