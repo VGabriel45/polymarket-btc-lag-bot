@@ -7,7 +7,7 @@
  *   LAG_START_BALANCE=10000 LAG_STAKE_PCT=0.03   stake 3% of the balance per bet instead of a fixed LAG_STAKE_USD
  *   PORT or LAG_WEB_PORT=8080 [LAG_WEB_PASSWORD=...]   serve the live web view (Railway sets PORT)
  *   LAG_LATENCY_MS=auto [LAG_LATENCY_EXTRA_MS=10]   paper order delay = measured CLOB round trip + extra (250 until measured)
- *   LAG_STAKE_REDUCED=0.005 LAG_LOSS_STREAK=3   after 3 straight losses bet 0.5% (twice if the first also loses), then back to LAG_STAKE_PCT
+ *   LAG_STAKE_REDUCED=0.005 LAG_LOSS_STREAK=3 LAG_REDUCED_BETS=2   after 3 straight losses bet 0.5% while losing, at most 2 bets, then back to LAG_STAKE_PCT
  *   LAG_MIN_LEFT=10 LAG_MAX_LEFT=290   only bet with this many seconds left in the window
  *   LAG_NAME="Lag bot"   title of the web view
  *   LAG_RECORD=1   also write the millisecond recorder (events.jsonl, ~2.5 GB/day); off by default
@@ -45,6 +45,7 @@ const cfg: LagConfig = {
   stakePct: process.env.LAG_STAKE_PCT ? envNum("LAG_STAKE_PCT", 0, (x) => x > 0 && x <= 1) : null,
   stakeReducedPct: process.env.LAG_STAKE_REDUCED ? envNum("LAG_STAKE_REDUCED", 0, (x) => x > 0 && x <= 1) : null,
   lossStreak: envNum("LAG_LOSS_STREAK", DEFAULT_CONFIG.lossStreak, (x) => Number.isInteger(x) && x >= 1),
+  reducedBets: envNum("LAG_REDUCED_BETS", DEFAULT_CONFIG.reducedBets, (x) => Number.isInteger(x) && x >= 1),
   minLeftSec: envNum("LAG_MIN_LEFT", DEFAULT_CONFIG.minLeftSec, (x) => x >= 0 && x < 300),
   maxLeftSec: envNum("LAG_MAX_LEFT", DEFAULT_CONFIG.maxLeftSec, (x) => x > 0 && x <= 300),
   volScale: calibration.volScale ?? DEFAULT_CONFIG.volScale,

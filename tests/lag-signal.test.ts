@@ -73,7 +73,7 @@ test("stakeFor: fixed stake, or a share of the balance, never above free cash", 
 
 test("stakePctFor: 2%, 0.5% after 3 straight losses (a second 0.5% if that loses), then 2% again with a fresh count", async () => {
   const { stakePctFor } = await import("../src/lag/signal.js");
-  const cfg = { stakePct: 0.02, stakeReducedPct: 0.005, lossStreak: 3 };
+  const cfg = { stakePct: 0.02, stakeReducedPct: 0.005, lossStreak: 3, reducedBets: 2 };
   const at = (seq: string) => stakePctFor(cfg, [...seq].map((c) => c === "W"))!.toFixed(4);
   assert.equal(at(""), "0.0200");
   assert.equal(at("LL"), "0.0200");
@@ -90,6 +90,21 @@ test("stakePctFor: 2%, 0.5% after 3 straight losses (a second 0.5% if that loses
   assert.equal(stakePctFor({ ...cfg, stakeReducedPct: null }, [false, false, false]), 0.02);
 });
 
+test("stakePctFor with a 1-loss trigger and up to 4 reduced bets: stays at 0.5% while losing, back to 2% on a win or after the 4th", async () => {
+  const { stakePctFor } = await import("../src/lag/signal.js");
+  const cfg = { stakePct: 0.02, stakeReducedPct: 0.005, lossStreak: 1, reducedBets: 4 };
+  const at = (seq: string) => stakePctFor(cfg, [...seq].map((c) => c === "W"))!.toFixed(4);
+  assert.equal(at("W"), "0.0200");
+  assert.equal(at("L"), "0.0050");
+  assert.equal(at("LL"), "0.0050");
+  assert.equal(at("LLL"), "0.0050");
+  assert.equal(at("LLLL"), "0.0050");
+  assert.equal(at("LLLLL"), "0.0200");
+  assert.equal(at("LLW"), "0.0200");
+  assert.equal(at("LLLLLL"), "0.0050");
+  assert.equal(at("LLLLLW"), "0.0200");
+});
+
 test("orderLatencyMs: measured median round trip plus signing when enabled, fixed delay otherwise or before any sample", async () => {
   const { orderLatencyMs } = await import("../src/lag/signal.js");
   const cfg = { latencyMs: 250, latencyFromRtt: true, latencyExtraMs: 10 };
@@ -101,7 +116,7 @@ test("orderLatencyMs: measured median round trip plus signing when enabled, fixe
 test("provisionalWon: market at >= 95c counts as won, <= 5c as lost, otherwise unknown", async () => {
   const { provisionalWon, stakePctFor } = await import("../src/lag/signal.js");
   assert.deepEqual([0.99, 0.95, 0.94, 0.5, 0.06, 0.05, 0.01, null].map(provisionalWon), [true, true, null, null, null, false, false, null]);
-  const cfg = { stakePct: 0.02, stakeReducedPct: 0.005, lossStreak: 3 };
+  const cfg = { stakePct: 0.02, stakeReducedPct: 0.005, lossStreak: 3, reducedBets: 2 };
   // two settled losses, then an unsettled bet the market already shows lost: third loss in a row -> 0.5%
   assert.equal(stakePctFor(cfg, [false, false, provisionalWon(0.02)!]), 0.005);
 });
