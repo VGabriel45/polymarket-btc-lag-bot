@@ -94,6 +94,8 @@ export type LagSnapshot = {
   counts: { signals: number; filled: number; missed: number; settled: number };
   /** Round trip to Polymarket's order server (GET /time over a kept-alive connection), last ~30 one-minute samples. */
   orderRttMs: { p50: number; p90: number; n: number } | null;
+  /** Share of the balance the next bet would stake (settled plus market-implied results). */
+  nextStakePct: number | null;
   /** Order delay the paper fills use right now. */
   orderLatencyMs: number;
   /** Polymarket's own answer to "may this server's IP trade?" (polymarket.com/api/geoblock); null until it answers. */

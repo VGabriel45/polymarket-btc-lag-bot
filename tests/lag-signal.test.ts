@@ -94,3 +94,11 @@ test("orderLatencyMs: measured median round trip plus signing when enabled, fixe
   assert.equal(orderLatencyMs(cfg, []), 250);
   assert.equal(orderLatencyMs({ ...cfg, latencyFromRtt: false }, [45, 57]), 250);
 });
+
+test("provisionalWon: market at >= 95c counts as won, <= 5c as lost, otherwise unknown", async () => {
+  const { provisionalWon, stakePctFor } = await import("../src/lag/signal.js");
+  assert.deepEqual([0.99, 0.95, 0.94, 0.5, 0.06, 0.05, 0.01, null].map(provisionalWon), [true, true, null, null, null, false, false, null]);
+  const cfg = { stakePct: 0.01, stakeAfterLossPct: 0.005, stakeWinStepPct: 0.001, stakeMaxPct: 0.03 };
+  // settled: lost, won (1.1%); then an unsettled bet the market already shows lost: a loss ending a win streak -> 1%
+  assert.equal(stakePctFor(cfg, [false, true, provisionalWon(0.02)!]), 0.01);
+});

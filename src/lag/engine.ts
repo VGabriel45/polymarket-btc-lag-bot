@@ -12,13 +12,13 @@ import { Books, ClobFeed, type ClobEvent } from "./clob.js";
 import { FairStore, type FairSnapshot } from "./fair.js";
 import { limitPrice, paperFill, type ArrivalBook, type FillResult } from "./fill.js";
 import { fetchWindow, windowStartSec, type WindowInfo } from "./gamma.js";
-import { decide, orderLatencyMs, stakeFor, stakePctFor, type Decision, type LagConfig, type Side } from "./signal.js";
+import { decide, orderLatencyMs, provisionalWon, stakeFor, stakePctFor, type Decision, type LagConfig, type Side } from "./signal.js";
 import { speedLine, speedSummary, type SpeedSignal } from "./speed.js";
 import { ledgerStats } from "./stats.js";
 import {
   feedsOf, headlessLine, lagCheckOf, summarizeLedger, viewPosition, type Activity, type LagSnapshot, type SignalOutcome, type WindowView,
 } from "./snapshot.js";
-import { LagStore, settleDue, type LedgerRow } from "./store.js";
+import { LagStore, settleDue, windowEndMs, type LedgerRow } from "./store.js";
 
 export type EngineOptions = {
   /** Text lines: event lines and, in headless mode, the per-second console line. */
@@ -314,6 +314,19 @@ export class LagEngine {
     return [...this.store.ledgerRows()].sort((a, b) => a.settledAtMs - b.settledAtMs);
   }
 
+  /** Results the sizing rule sees: settled bets, then bets whose window is over and whose market already shows the
+   * winner (Polymarket publishes the official result 5-10 minutes later, after the next bet). */
+  private sizingResults(nowMs: number): boolean[] {
+    const settled = this.ledger().map((r) => r.pnlUsd > 0);
+    const ended = this.store.open()
+      .filter((p) => windowEndMs(p.slug) <= nowMs)
+      .sort((a, b) => a.openedAtMs - b.openedAtMs)
+      .map((p) => provisionalWon(viewPosition(p, nowMs, this.books.latest(p.tokenId)).winChance));
+    const known: boolean[] = [];
+    for (const won of ended) { if (won == null) break; known.push(won); }
+    return [...settled, ...known];
+  }
+
   /** Start balance plus settled P&L. */
   private balance(): number {
     return this.cfg.startBalanceUsd + this.store.ledgerRows().reduce((s, r) => s + r.pnlUsd, 0);
@@ -358,7 +371,7 @@ export class LagEngine {
     const ownState = d.side === "UP" ? upState : downState;
     const withRx = (s: BookState | null) => ({ ...topOf(s), rxMs: s?.rxMs ?? null });
     const cl = this.fair.latestChainlink(nowMs);
-    const pct = stakePctFor(this.cfg, this.ledger().map((r) => r.pnlUsd > 0));
+    const pct = stakePctFor(this.cfg, this.sizingResults(nowMs));
     const stake = stakeFor({ ...this.cfg, stakePct: pct }, this.balance(), this.cash());
     const latency = this.orderLatencyMs();
     const sig: SignalRecord = {
@@ -534,6 +547,7 @@ export class LagEngine {
       counts: { signals: this.counts.signals, filled: this.counts.filled, missed: this.counts.missed, settled: this.counts.settled },
       geoblock: this.geo,
       orderLatencyMs: this.orderLatencyMs(),
+      nextStakePct: stakePctFor(this.cfg, this.sizingResults(nowMs)),
       orderRttMs: this.rtt.length ? (() => {
         const s = [...this.rtt].sort((a, b) => a - b);
         return { p50: s[Math.floor(s.length / 2)]!, p90: s[Math.min(s.length - 1, Math.floor(s.length * 0.9))]!, n: s.length };

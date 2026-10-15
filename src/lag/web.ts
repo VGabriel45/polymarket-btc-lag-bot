@@ -21,7 +21,7 @@ export function webState(snap: LagSnapshot, ledger: readonly LedgerRow[]) {
     activity: snap.activity.map((a) => ({ atMs: a.atMs, ...activityText(a) })),
     stats: ledgerStats(ledger, snap.cfg.startBalanceUsd),
     trades: [...ledger].reverse().slice(0, 200),
-    nextStakePct: stakePctFor(snap.cfg, ledger.map((r) => r.pnlUsd > 0)),
+    nextStakePct: snap.nextStakePct ?? stakePctFor(snap.cfg, ledger.map((r) => r.pnlUsd > 0)),
   };
 }
 

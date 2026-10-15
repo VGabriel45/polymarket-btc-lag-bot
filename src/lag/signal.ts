@@ -40,6 +40,12 @@ export function orderLatencyMs(cfg: Pick<LagConfig, "latencyMs" | "latencyFromRt
   return Math.round(s[Math.floor(s.length / 2)]! + cfg.latencyExtraMs);
 }
 
+/** Market-implied result of a bet whose window has ended but is not settled yet: won at >= 0.95, lost at <= 0.05. */
+export function provisionalWon(winChance: number | null): boolean | null {
+  if (winChance == null) return null;
+  return winChance >= 0.95 ? true : winChance <= 0.05 ? false : null;
+}
+
 /** Share of the balance for the next bet, from the settled results so far (oldest first; true = won). */
 export function stakePctFor(cfg: Pick<LagConfig, "stakePct" | "stakeAfterLossPct" | "stakeWinStepPct" | "stakeMaxPct">, results: readonly boolean[]): number | null {
   if (cfg.stakePct == null || cfg.stakeAfterLossPct == null) return cfg.stakePct;
