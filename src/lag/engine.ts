@@ -103,6 +103,7 @@ export class LagEngine {
   private lastTrade: { price: number; eventMs: number; tradeMs: number; rxMs: number } | null = null;
   private lastClobRx = 0;
   private rtt: number[] = [];
+  private geo: LagSnapshot["geoblock"] = null;
   private lat: LatBucket = { binanceTrade: [], clob: [], chainlinkSpot: [], chainlinkTwap: [] };
   private clockOffsetMs: number | null = null;
   private settling = false;
@@ -150,6 +151,7 @@ export class LagEngine {
     }
     void this.measureClock();
     void this.probeOrderRtt();
+    void this.checkGeoblock();
     this.bn.start();
     this.rtds.start();
     this.clob.start();
@@ -159,6 +161,7 @@ export class LagEngine {
       setInterval(() => void this.settle(), SETTLE_EVERY_MS),
       setInterval(() => this.flushLatency(), 60_000),
       setInterval(() => void this.probeOrderRtt(), 60_000),
+      setInterval(() => void this.checkGeoblock(), 30 * 60_000),
       setInterval(() => void this.measureClock(), 5 * 60_000),
       setInterval(() => this.logSummary(), SUMMARY_EVERY_MS),
     );
@@ -226,6 +229,19 @@ export class LagEngine {
     } catch { return; }
     this.rtt.push(performance.now() - t0);
     if (this.rtt.length > 30) this.rtt.shift();
+  }
+
+  /** Whether Polymarket would accept orders from this server's location, so the paper test matches a tradable setup. */
+  private async checkGeoblock(): Promise<void> {
+    try {
+      const res = await fetch("https://polymarket.com/api/geoblock", { signal: AbortSignal.timeout(10_000) });
+      const j = (await res.json()) as { blocked?: unknown; country?: unknown };
+      if (typeof j.blocked !== "boolean") { this.log(`geoblock: unexpected answer ${JSON.stringify(j).slice(0, 120)}`); return; }
+      this.geo = { blocked: j.blocked, country: typeof j.country === "string" ? j.country : null, checkedAtMs: this.now() };
+      this.log(`geoblock: ${j.blocked ? "BLOCKED" : "allowed"} (${this.geo.country ?? "?"})`);
+    } catch (err) {
+      this.log(`geoblock: check failed (${String(err).slice(0, 80)})`);
+    }
   }
 
   private flushLatency(): void {
@@ -510,6 +526,7 @@ export class LagEngine {
       lagCheck: lagCheckOf([...this.signalHistory, ...this.pending.values()], this.cfg.latencyMs),
       activity: [...this.activity],
       counts: { signals: this.counts.signals, filled: this.counts.filled, missed: this.counts.missed, settled: this.counts.settled },
+      geoblock: this.geo,
       orderRttMs: this.rtt.length ? (() => {
         const s = [...this.rtt].sort((a, b) => a - b);
         return { p50: s[Math.floor(s.length / 2)]!, p90: s[Math.min(s.length - 1, Math.floor(s.length * 0.9))]!, n: s.length };
