@@ -49,6 +49,8 @@ export type Results = {
   worstUsd: number | null;
   stakedUsd: number;
   returnOnStaked: number | null;
+  /** Start balance plus settled P&L. */
+  balanceUsd: number;
   /** Cumulative P&L after each settled trade, oldest first. */
   equity: number[];
 };
@@ -124,7 +126,7 @@ export function viewPosition(p: Position, nowMs: number, book: BookState | null)
   };
 }
 
-export function summarizeLedger(rows: readonly LedgerRow[]): Results {
+export function summarizeLedger(rows: readonly LedgerRow[], startBalanceUsd = 0): Results {
   const pnls = rows.map((r) => r.pnlUsd);
   const pnlUsd = pnls.reduce((s, x) => s + x, 0);
   const stakedUsd = rows.reduce((s, r) => s + r.costUsd, 0);
@@ -141,6 +143,7 @@ export function summarizeLedger(rows: readonly LedgerRow[]): Results {
     worstUsd: rows.length ? Math.min(...pnls) : null,
     stakedUsd,
     returnOnStaked: stakedUsd > 0 ? pnlUsd / stakedUsd : null,
+    balanceUsd: startBalanceUsd + pnlUsd,
     equity: pnls.map((x) => (run += x)),
   };
 }
@@ -194,6 +197,7 @@ export function headlessLine(s: LagSnapshot): string {
     `bk=${age(s.feeds.book.ageMs)}`,
     `open=${s.positions.length}`,
     `pnl=${fmtSigned(s.results.pnlUsd, 2)} (${s.results.trades})`,
+    `bal=${s.results.balanceUsd.toFixed(2)}`,
     w?.reason ?? "NO_DECISION",
   ].join(" ");
 }

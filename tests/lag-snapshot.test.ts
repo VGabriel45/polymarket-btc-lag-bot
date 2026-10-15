@@ -112,12 +112,12 @@ test("restart: the first snapshot shows persisted open bets, ledger results, pas
 test("headless line: same fields and formatting as the per-second console line", () => {
   assert.equal(
     headlessLine(mkSnapshot()),
-    "12:03:07 w=9200 left=113s fair=0.634 mid=0.555 gap=+0.079 bn=85ms cl=1.2s bk=  -   open=1 pnl=-12.50 (4) BELOW_THETA",
+    "12:03:07 w=9200 left=113s fair=0.634 mid=0.555 gap=+0.079 bn=85ms cl=1.2s bk=  -   open=1 pnl=-12.50 (4) bal=-12.50 BELOW_THETA",
   );
   const bare: LagSnapshot = { ...mkSnapshot(), window: { ...mkSnapshot().window!, fair: null, upMid: null, gap: null, reason: "NO_DECISION" } };
   assert.equal(
     headlessLine(bare),
-    "12:03:07 w=9200 left=113s fair=  -   mid=  -   gap=  -    bn=85ms cl=1.2s bk=  -   open=1 pnl=-12.50 (4) NO_DECISION",
+    "12:03:07 w=9200 left=113s fair=  -   mid=  -   gap=  -    bn=85ms cl=1.2s bk=  -   open=1 pnl=-12.50 (4) bal=-12.50 NO_DECISION",
   );
   assert.equal(headlessLine({ ...mkSnapshot(), window: null }).slice(9, 30), "w=---- left=-s fair= ");
 });

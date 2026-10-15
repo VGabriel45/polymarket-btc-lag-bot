@@ -4,6 +4,7 @@
  *   npm run lag:paper
  *   LAG_THETA=0.2 LAG_LATENCY_MS=250 LAG_SLIPPAGE=0.02 LAG_STAKE_USD=100 LAG_MAX_PER_WINDOW=1 LAG_OUT=data/lag-paper
  *   LAG_DURATION_SEC=1200   stop by itself after this many seconds (default: run until SIGINT)
+ *   LAG_START_BALANCE=10000 LAG_STAKE_PCT=0.03   stake 3% of the balance per bet instead of a fixed LAG_STAKE_USD
  *   LAG_RECORD=1   also write the millisecond recorder (events.jsonl, ~2.5 GB/day); off by default
  *   --headless or LAG_HEADLESS=1   one console line per second instead of the dashboard (the default off a TTY)
  */
@@ -31,6 +32,8 @@ const cfg: LagConfig = {
   latencyMs: envNum("LAG_LATENCY_MS", DEFAULT_CONFIG.latencyMs, (x) => x >= 0 && x <= 10_000),
   slippage: envNum("LAG_SLIPPAGE", DEFAULT_CONFIG.slippage, (x) => x >= 0 && x < 1),
   stakeUsd: envNum("LAG_STAKE_USD", DEFAULT_CONFIG.stakeUsd, (x) => x > 0),
+  startBalanceUsd: envNum("LAG_START_BALANCE", DEFAULT_CONFIG.startBalanceUsd, (x) => x > 0),
+  stakePct: process.env.LAG_STAKE_PCT ? envNum("LAG_STAKE_PCT", 0, (x) => x > 0 && x <= 1) : null,
   volScale: calibration.volScale ?? DEFAULT_CONFIG.volScale,
 };
 const out = resolve(process.env.LAG_OUT || "data/lag-paper");

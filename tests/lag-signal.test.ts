@@ -62,3 +62,11 @@ test("no signal after the per-window cap", () => {
 test("no signal when the gap is within theta", () => {
   assert.equal(skipReason(base({ up: mkBook(T, 0.97, 0.99), down: mkBook(T, 0.01, 0.03) })), "BELOW_THETA");
 });
+
+test("stakeFor: fixed stake, or a share of the balance, never above free cash", async () => {
+  const { stakeFor } = await import("../src/lag/signal.js");
+  assert.equal(stakeFor({ stakeUsd: 100, stakePct: null }, 10_000, 10_000), 100);
+  assert.equal(stakeFor({ stakeUsd: 100, stakePct: 0.03 }, 10_455.9, 10_455.9).toFixed(4), (0.03 * 10_455.9).toFixed(4));
+  assert.equal(stakeFor({ stakeUsd: 100, stakePct: 0.03 }, 10_000, 120), 120);
+  assert.equal(stakeFor({ stakeUsd: 100, stakePct: 0.03 }, 10_000, -5), 0);
+});

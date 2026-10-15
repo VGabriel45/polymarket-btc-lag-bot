@@ -12,7 +12,7 @@ import { Books, ClobFeed, type ClobEvent } from "./clob.js";
 import { FairStore, type FairSnapshot } from "./fair.js";
 import { limitPrice, paperFill, type ArrivalBook, type FillResult } from "./fill.js";
 import { fetchWindow, windowStartSec, type WindowInfo } from "./gamma.js";
-import { decide, type Decision, type LagConfig, type Side } from "./signal.js";
+import { decide, stakeFor, type Decision, type LagConfig, type Side } from "./signal.js";
 import { speedLine, speedSummary, type SpeedSignal } from "./speed.js";
 import {
   feedsOf, headlessLine, lagCheckOf, summarizeLedger, viewPosition, type Activity, type LagSnapshot, type SignalOutcome, type WindowView,
@@ -262,6 +262,16 @@ export class LagEngine {
     return this.windows.get(windowStartSec(nowMs)) ?? null;
   }
 
+  /** Start balance plus settled P&L. */
+  private balance(): number {
+    return this.cfg.startBalanceUsd + this.store.ledgerRows().reduce((s, r) => s + r.pnlUsd, 0);
+  }
+
+  /** Balance minus what is tied up in unsettled bets. */
+  private cash(): number {
+    return this.balance() - this.store.open().reduce((s, p) => s + p.costUsd, 0);
+  }
+
   /** Running results and the speed check as log lines, so a headless deploy can be read from its logs alone. */
   private logSummary(): void {
     const rows = this.store.ledgerRows();
@@ -276,7 +286,7 @@ export class LagEngine {
       worstStreak = Math.max(worstStreak, streak);
     }
     const worst = rows.reduce((m, r) => Math.min(m, r.pnlUsd), 0);
-    this.log(`RESULTS settled ${rows.length} won ${won} pnl ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} staked ${staked.toFixed(2)} open ${this.store.open().length} worst ${worst.toFixed(2)} longestLosingStreak ${worstStreak} maxDrawdown ${maxDd.toFixed(2)}`);
+    this.log(`RESULTS balance ${this.balance().toFixed(2)} cash ${this.cash().toFixed(2)} settled ${rows.length} won ${won} pnl ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} staked ${staked.toFixed(2)} open ${this.store.open().length} worst ${worst.toFixed(2)} longestLosingStreak ${worstStreak} maxDrawdown ${maxDd.toFixed(2)}`);
     const winner = new Map(this.store.outcomeRows().map((o) => [o.slug, o.winner] as const));
     this.log(speedLine(speedSummary(this.store.signalRows<SpeedSignal>(), winner)));
   }
@@ -304,10 +314,11 @@ export class LagEngine {
     const ownState = d.side === "UP" ? upState : downState;
     const withRx = (s: BookState | null) => ({ ...topOf(s), rxMs: s?.rxMs ?? null });
     const cl = this.fair.latestChainlink(nowMs);
+    const stake = stakeFor(this.cfg, this.balance(), this.cash());
     const sig: SignalRecord = {
       id, slug: info.slug, side: d.side, decidedAtMs: nowMs, secondsLeft: d.fair.secondsLeft, gap: d.gap, fair: d.fair,
       beatSource: w.beat!.source, upMid: d.upMid, book: { UP: withRx(upState), DOWN: withRx(downState) },
-      decisionAsk: d.decisionAsk, limit, tick, feeRate, latencyMs: this.cfg.latencyMs, stakeUsd: this.cfg.stakeUsd,
+      decisionAsk: d.decisionAsk, limit, tick, feeRate, latencyMs: this.cfg.latencyMs, stakeUsd: stake,
       ages: {
         binanceMs: nowMs - d.fair.binanceRxMs, chainlinkMs: cl ? nowMs - cl.tsMs : -1,
         bookMs: ownState ? nowMs - ownState.rxMs : null,
@@ -321,7 +332,7 @@ export class LagEngine {
 
     const priceAt = (delayMs: number) => {
       const arrivalMs = nowMs + delayMs;
-      return { ...paperFill(this.books.at(tokenId, arrivalMs), limit, this.cfg.stakeUsd, feeRate), arrivalMs };
+      return { ...paperFill(this.books.at(tokenId, arrivalMs), limit, stake, feeRate), arrivalMs };
     };
     // Timers fire a few ms late on purpose: the tape lookup is by receive time, so jitter cannot change the result.
     this.later(nowMs + this.cfg.latencyMs + 5 - this.now(), () => {
@@ -471,7 +482,7 @@ export class LagEngine {
       }, this.cfg),
       window: w && this.windowView(w, nowMs, cl?.value ?? null),
       positions: this.store.open().map((p) => viewPosition(p, nowMs, this.books.latest(p.tokenId))),
-      results: summarizeLedger(this.store.ledgerRows()),
+      results: summarizeLedger(this.store.ledgerRows(), this.cfg.startBalanceUsd),
       lagCheck: lagCheckOf([...this.signalHistory, ...this.pending.values()], this.cfg.latencyMs),
       activity: [...this.activity],
       counts: { signals: this.counts.signals, filled: this.counts.filled, missed: this.counts.missed, settled: this.counts.settled },

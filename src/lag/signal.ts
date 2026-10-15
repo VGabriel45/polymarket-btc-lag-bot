@@ -8,6 +8,10 @@ export type LagConfig = {
   latencyMs: number;
   slippage: number;
   stakeUsd: number;
+  /** Paper balance the account starts from; the ledger's P&L moves it. */
+  startBalanceUsd: number;
+  /** Stake this fraction of the current balance per bet (capped by cash); null stakes a fixed stakeUsd. */
+  stakePct: number | null;
   volScale: number;
   minLeftSec: number;
   maxLeftSec: number;
@@ -16,9 +20,15 @@ export type LagConfig = {
 };
 
 export const DEFAULT_CONFIG: LagConfig = {
-  theta: 0.2, maxPerWindow: 1, latencyMs: 250, slippage: 0.02, stakeUsd: 100, volScale: 1.2,
+  theta: 0.2, maxPerWindow: 1, latencyMs: 250, slippage: 0.02, stakeUsd: 100, startBalanceUsd: 10_000, stakePct: null, volScale: 1.2,
   minLeftSec: 10, maxLeftSec: 290, maxChainlinkAgeMs: 5_000, maxBinanceAgeMs: 2_000,
 };
+
+/** Dollars to put on one bet: a fixed stake, or stakePct of the balance (start + settled P&L), never more than free cash. */
+export function stakeFor(cfg: Pick<LagConfig, "stakeUsd" | "stakePct">, balanceUsd: number, cashUsd: number): number {
+  const want = cfg.stakePct == null ? cfg.stakeUsd : cfg.stakePct * balanceUsd;
+  return Math.max(0, Math.min(want, cashUsd));
+}
 
 export const SKIP_REASONS = [
   "OUT_OF_TIME_RANGE", "NO_BEAT", "CHAINLINK_STALE", "BINANCE_STALE", "BOOK_NOT_TWO_SIDED", "NO_BASIS", "NO_SIGMA", "WINDOW_CAP",

@@ -192,6 +192,7 @@ function ResultsPanel({ snap, width }: { snap: LagSnapshot; width: number }): Re
           <L>
             Staked {usd(r.stakedUsd)}  return <Text color={money(r.pnlUsd)} bold>{r.returnOnStaked == null ? "—" : `${signed(r.returnOnStaked * 100, 1)}%`}</Text>
           </L>
+          <L>Balance <Text bold>{usd(r.balanceUsd)}</Text></L>
           <L color={money(r.pnlUsd)}>{sparkline([0, ...r.equity], width - 4).trimStart()}</L>
         </>
       ) : (
