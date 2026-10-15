@@ -103,6 +103,7 @@ export class LagEngine {
   private lastTrade: { price: number; eventMs: number; tradeMs: number; rxMs: number } | null = null;
   private lastClobRx = 0;
   private rtt: number[] = [];
+  private readonly lastWinChance = new Map<string, number>();
   private geo: LagSnapshot["geoblock"] = null;
   private lat: LatBucket = { binanceTrade: [], clob: [], chainlinkSpot: [], chainlinkTwap: [] };
   private clockOffsetMs: number | null = null;
@@ -318,10 +319,13 @@ export class LagEngine {
    * winner (Polymarket publishes the official result 5-10 minutes later, after the next bet). */
   private sizingResults(nowMs: number): boolean[] {
     const settled = this.ledger().map((r) => r.pnlUsd > 0);
-    const ended = this.store.open()
-      .filter((p) => windowEndMs(p.slug) <= nowMs)
-      .sort((a, b) => a.openedAtMs - b.openedAtMs)
-      .map((p) => provisionalWon(viewPosition(p, nowMs, this.books.latest(p.tokenId)).winChance));
+    const ended: (boolean | null)[] = [];
+    for (const p of [...this.store.open()].sort((a, b) => a.openedAtMs - b.openedAtMs)) {
+      const now = viewPosition(p, nowMs, this.books.latest(p.tokenId)).winChance;
+      // The window's book empties when it ends, so the last price seen while it traded is the market's verdict.
+      if (now != null) this.lastWinChance.set(p.id, now);
+      if (windowEndMs(p.slug) <= nowMs) ended.push(provisionalWon(now ?? this.lastWinChance.get(p.id) ?? null));
+    }
     const known: boolean[] = [];
     for (const won of ended) { if (won == null) break; known.push(won); }
     return [...settled, ...known];
