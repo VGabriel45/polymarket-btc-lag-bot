@@ -6,6 +6,7 @@
  *   LAG_DURATION_SEC=1200   stop by itself after this many seconds (default: run until SIGINT)
  *   LAG_START_BALANCE=10000 LAG_STAKE_PCT=0.03   stake 3% of the balance per bet instead of a fixed LAG_STAKE_USD
  *   PORT or LAG_WEB_PORT=8080 [LAG_WEB_PASSWORD=...]   serve the live web view (Railway sets PORT)
+ *   LAG_LATENCY_MS=auto [LAG_LATENCY_EXTRA_MS=10]   paper order delay = measured CLOB round trip + extra (250 until measured)
  *   LAG_STAKE_AFTER_LOSS=0.005 LAG_STAKE_WIN_STEP=0.001 LAG_STAKE_MAX=0.03   streak sizing on top of LAG_STAKE_PCT
  *   LAG_MIN_LEFT=10 LAG_MAX_LEFT=290   only bet with this many seconds left in the window
  *   LAG_NAME="Lag bot"   title of the web view
@@ -35,7 +36,9 @@ const cfg: LagConfig = {
   ...DEFAULT_CONFIG,
   theta: envNum("LAG_THETA", DEFAULT_CONFIG.theta, (x) => x > 0 && x < 1),
   maxPerWindow: envNum("LAG_MAX_PER_WINDOW", DEFAULT_CONFIG.maxPerWindow, (x) => Number.isInteger(x) && x >= 1),
-  latencyMs: envNum("LAG_LATENCY_MS", DEFAULT_CONFIG.latencyMs, (x) => x >= 0 && x <= 10_000),
+  latencyMs: process.env.LAG_LATENCY_MS === "auto" ? DEFAULT_CONFIG.latencyMs : envNum("LAG_LATENCY_MS", DEFAULT_CONFIG.latencyMs, (x) => x >= 0 && x <= 10_000),
+  latencyFromRtt: process.env.LAG_LATENCY_MS === "auto",
+  latencyExtraMs: envNum("LAG_LATENCY_EXTRA_MS", DEFAULT_CONFIG.latencyExtraMs, (x) => x >= 0 && x <= 1_000),
   slippage: envNum("LAG_SLIPPAGE", DEFAULT_CONFIG.slippage, (x) => x >= 0 && x < 1),
   stakeUsd: envNum("LAG_STAKE_USD", DEFAULT_CONFIG.stakeUsd, (x) => x > 0),
   startBalanceUsd: envNum("LAG_START_BALANCE", DEFAULT_CONFIG.startBalanceUsd, (x) => x > 0),

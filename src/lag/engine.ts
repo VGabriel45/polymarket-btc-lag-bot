@@ -12,7 +12,7 @@ import { Books, ClobFeed, type ClobEvent } from "./clob.js";
 import { FairStore, type FairSnapshot } from "./fair.js";
 import { limitPrice, paperFill, type ArrivalBook, type FillResult } from "./fill.js";
 import { fetchWindow, windowStartSec, type WindowInfo } from "./gamma.js";
-import { decide, stakeFor, stakePctFor, type Decision, type LagConfig, type Side } from "./signal.js";
+import { decide, orderLatencyMs, stakeFor, stakePctFor, type Decision, type LagConfig, type Side } from "./signal.js";
 import { speedLine, speedSummary, type SpeedSignal } from "./speed.js";
 import { ledgerStats } from "./stats.js";
 import {
@@ -219,6 +219,11 @@ export class LagEngine {
     } catch { /* keep the previous offset */ }
   }
 
+  /** Paper order delay: this server's measured round trip to the CLOB plus signing, or the fixed setting. */
+  private orderLatencyMs(): number {
+    return orderLatencyMs(this.cfg, this.rtt);
+  }
+
   /** What a real order would pay in network time: one timed request to the CLOB, once a minute. */
   private async probeOrderRtt(): Promise<void> {
     const t0 = performance.now();
@@ -355,10 +360,11 @@ export class LagEngine {
     const cl = this.fair.latestChainlink(nowMs);
     const pct = stakePctFor(this.cfg, this.ledger().map((r) => r.pnlUsd > 0));
     const stake = stakeFor({ ...this.cfg, stakePct: pct }, this.balance(), this.cash());
+    const latency = this.orderLatencyMs();
     const sig: SignalRecord = {
       id, slug: info.slug, side: d.side, decidedAtMs: nowMs, secondsLeft: d.fair.secondsLeft, gap: d.gap, fair: d.fair,
       beatSource: w.beat!.source, upMid: d.upMid, book: { UP: withRx(upState), DOWN: withRx(downState) },
-      decisionAsk: d.decisionAsk, limit, tick, feeRate, latencyMs: this.cfg.latencyMs, stakeUsd: stake,
+      decisionAsk: d.decisionAsk, limit, tick, feeRate, latencyMs: latency, stakeUsd: stake,
       ages: {
         binanceMs: nowMs - d.fair.binanceRxMs, chainlinkMs: cl ? nowMs - cl.tsMs : -1,
         bookMs: ownState ? nowMs - ownState.rxMs : null,
@@ -375,8 +381,8 @@ export class LagEngine {
       return { ...paperFill(this.books.at(tokenId, arrivalMs), limit, stake, feeRate), arrivalMs };
     };
     // Timers fire a few ms late on purpose: the tape lookup is by receive time, so jitter cannot change the result.
-    this.later(nowMs + this.cfg.latencyMs + 5 - this.now(), () => {
-      const r = priceAt(this.cfg.latencyMs);
+    this.later(nowMs + latency + 5 - this.now(), () => {
+      const r = priceAt(latency);
       sig.fill = r;
       if (r.fill.status === "FILLED") {
         this.counts.filled++;
@@ -523,10 +529,11 @@ export class LagEngine {
       window: w && this.windowView(w, nowMs, cl?.value ?? null),
       positions: this.store.open().map((p) => viewPosition(p, nowMs, this.books.latest(p.tokenId))),
       results: summarizeLedger(this.store.ledgerRows(), this.cfg.startBalanceUsd),
-      lagCheck: lagCheckOf([...this.signalHistory, ...this.pending.values()], this.cfg.latencyMs),
+      lagCheck: lagCheckOf([...this.signalHistory, ...this.pending.values()], this.orderLatencyMs()),
       activity: [...this.activity],
       counts: { signals: this.counts.signals, filled: this.counts.filled, missed: this.counts.missed, settled: this.counts.settled },
       geoblock: this.geo,
+      orderLatencyMs: this.orderLatencyMs(),
       orderRttMs: this.rtt.length ? (() => {
         const s = [...this.rtt].sort((a, b) => a - b);
         return { p50: s[Math.floor(s.length / 2)]!, p90: s[Math.min(s.length - 1, Math.floor(s.length * 0.9))]!, n: s.length };

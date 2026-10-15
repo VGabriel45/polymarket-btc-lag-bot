@@ -5,7 +5,11 @@ import { computeFair, type FairSnapshot, type FairStore } from "./fair.js";
 export type LagConfig = {
   theta: number;
   maxPerWindow: number;
+  /** Order delay used before the first round-trip measurement, or always when latencyFromRtt is off. */
   latencyMs: number;
+  /** Use the measured round trip to the CLOB (median) plus latencyExtraMs as the paper order delay. */
+  latencyFromRtt: boolean;
+  latencyExtraMs: number;
   slippage: number;
   stakeUsd: number;
   /** Paper balance the account starts from; the ledger's P&L moves it. */
@@ -25,9 +29,16 @@ export type LagConfig = {
 };
 
 export const DEFAULT_CONFIG: LagConfig = {
-  theta: 0.2, maxPerWindow: 1, latencyMs: 250, slippage: 0.02, stakeUsd: 100, startBalanceUsd: 10_000, stakePct: null, stakeAfterLossPct: null, stakeWinStepPct: 0.001, stakeMaxPct: 0.03, volScale: 1.2,
+  theta: 0.2, maxPerWindow: 1, latencyMs: 250, latencyFromRtt: false, latencyExtraMs: 10, slippage: 0.02, stakeUsd: 100, startBalanceUsd: 10_000, stakePct: null, stakeAfterLossPct: null, stakeWinStepPct: 0.001, stakeMaxPct: 0.03, volScale: 1.2,
   minLeftSec: 10, maxLeftSec: 290, maxChainlinkAgeMs: 5_000, maxBinanceAgeMs: 2_000,
 };
+
+/** Paper order delay: median measured CLOB round trip plus latencyExtraMs, or the fixed latencyMs. */
+export function orderLatencyMs(cfg: Pick<LagConfig, "latencyMs" | "latencyFromRtt" | "latencyExtraMs">, rttsMs: readonly number[]): number {
+  if (!cfg.latencyFromRtt || !rttsMs.length) return cfg.latencyMs;
+  const s = [...rttsMs].sort((a, b) => a - b);
+  return Math.round(s[Math.floor(s.length / 2)]! + cfg.latencyExtraMs);
+}
 
 /** Share of the balance for the next bet, from the settled results so far (oldest first; true = won). */
 export function stakePctFor(cfg: Pick<LagConfig, "stakePct" | "stakeAfterLossPct" | "stakeWinStepPct" | "stakeMaxPct">, results: readonly boolean[]): number | null {

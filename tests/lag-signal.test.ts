@@ -86,3 +86,11 @@ test("stakePctFor: 0.5% after losses, +0.1% per win, a loss ending a win streak 
   assert.equal(at("W".repeat(40)), "0.0300");
   assert.equal(stakePctFor({ ...cfg, stakeAfterLossPct: null }, [false, false]), 0.01);
 });
+
+test("orderLatencyMs: measured median round trip plus signing when enabled, fixed delay otherwise or before any sample", async () => {
+  const { orderLatencyMs } = await import("../src/lag/signal.js");
+  const cfg = { latencyMs: 250, latencyFromRtt: true, latencyExtraMs: 10 };
+  assert.equal(orderLatencyMs(cfg, [45, 57, 41, 300, 44]), 55);
+  assert.equal(orderLatencyMs(cfg, []), 250);
+  assert.equal(orderLatencyMs({ ...cfg, latencyFromRtt: false }, [45, 57]), 250);
+});

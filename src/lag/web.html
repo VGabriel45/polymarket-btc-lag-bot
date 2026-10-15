@@ -123,7 +123,7 @@ function render(d) {
   $("feeds").innerHTML = Object.entries(snap.feeds).map(([k, f]) =>
     `<span><span class="dot" style="background:${DOT[f.state]}"></span>${FEED[k]} ${age(f.ageMs)}</span>`).join("")
     + (snap.geoblock ? `<span class="${snap.geoblock.blocked ? "bad" : "good"}">${snap.geoblock.blocked ? "⛔ trading BLOCKED" : "✓ trading allowed"} from this server (${snap.geoblock.country ?? "?"})</span>` : `<span class="muted">trading allowed? checking…</span>`)
-    + (snap.orderRttMs ? `<span title="Measured round trip to Polymarket's order server; paper fills assume ${snap.cfg.latencyMs}ms">⏱ order server ${Math.round(snap.orderRttMs.p50)}ms (p90 ${Math.round(snap.orderRttMs.p90)}ms) · paper assumes ${snap.cfg.latencyMs}ms</span>` : "");
+    + (snap.orderRttMs ? `<span title="Measured round trip to Polymarket's order server; paper fills use ${snap.orderLatencyMs}ms">⏱ order server ${Math.round(snap.orderRttMs.p50)}ms (p90 ${Math.round(snap.orderRttMs.p90)}ms) · paper orders take ${snap.orderLatencyMs}ms${snap.cfg.latencyFromRtt ? " (measured)" : " (fixed)"}</span>` : "");
   const bad = Object.entries(snap.feeds).filter(([, f]) => f.state !== "ok").map(([k, f]) => `${FEED[k]} is ${f.state}`);
   $("banner").style.display = bad.length ? "block" : "none";
   $("banner").textContent = bad.length ? `⚠ ${bad.join(", ")} — the bot will not trade until it recovers.` : "";
