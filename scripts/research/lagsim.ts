@@ -34,9 +34,15 @@ for (const l of readFileSync(`${DIR}/trades.jsonl`, "utf8").split("\n")) {
 
 type Variant = { name: string; theta: number; minLeft: number; maxLeft: number };
 const VARIANTS: Variant[] = [];
-for (const theta of [0.1, 0.15, 0.2])
-  for (const [minLeft, maxLeft, tag] of [[10, 290, "all"], [180, 290, "early"], [10, 180, "late"]] as const)
+const LAST_MINUTE = argv.includes("--last-minute");
+const THETAS = LAST_MINUTE ? [0.05, 0.1, 0.15, 0.2] : [0.1, 0.15, 0.2];
+const RANGES = LAST_MINUTE ? ([[10, 60, "last60"], [10, 30, "last30"]] as const) : ([[10, 290, "all"], [180, 290, "early"], [10, 180, "late"]] as const);
+for (const theta of THETAS)
+  for (const [minLeft, maxLeft, tag] of RANGES)
     VARIANTS.push({ name: `theta ${theta.toFixed(2)} ${tag} (${minLeft}-${maxLeft}s left)`, theta, minLeft, maxLeft });
+/** Brier score of the bot's fair and of the market price against the winner, sampled once per window at these seconds left. */
+const BRIER_AT = [60, 45, 30, 15];
+const brier = new Map<number, { n: number; fair: number; pm: number }>(BRIER_AT.map((k) => [k, { n: 0, fair: 0, pm: 0 }]));
 
 type Bet = { start: number; left: number; side: "UP" | "DOWN"; ask: number; price: number; won: boolean; perDollar: number; fair: number; pm: number };
 const DUMP = opt("--dump");
@@ -66,6 +72,8 @@ for (const [start, w] of windows) {
     for (let j = start + 240; j <= s; j++) { fs += spotAt(j); fc++; }
     const fair = settleProbUp({ beat: w.ptb, spotNow: spotAt(s), secondsLeft: left, finalWindowSum: fs, finalWindowCount: fc, sigmaPerSec: sig, volScale: VOL_SCALE }).pUp;
     const gap = fair - pm;
+    const bz = brier.get(left);
+    if (bz) { const y = w.gammaWinner === "UP" ? 1 : 0; bz.n++; bz.fair += (fair - y) ** 2; bz.pm += (pm - y) ** 2; }
     const side: 0 | 1 = gap > 0 ? 0 : 1;
     for (const v of VARIANTS) {
       if (done.has(v.name) || Math.abs(gap) <= v.theta || left < v.minLeft || left > v.maxLeft) continue;
@@ -88,8 +96,16 @@ const summary = (b: Bet[]) => {
   const sd = Math.sqrt(b.reduce((s, x) => s + (x.perDollar - m) ** 2, 0) / (b.length - 1)), se = sd / Math.sqrt(b.length);
   return `n=${String(b.length).padStart(4)}  won ${((100 * b.filter((x) => x.won).length) / b.length).toFixed(1)}%  avg price ${(b.reduce((s, x) => s + x.price, 0) / b.length).toFixed(3)}  return/$ ${m >= 0 ? "+" : ""}${m.toFixed(3)} [95% ${(m - 1.96 * se).toFixed(3)}, ${(m + 1.96 * se).toFixed(3)}]`;
 };
+const perShare = (b: Bet[]) => {
+  if (b.length < 2) return "";
+  const xs = b.map((x) => (x.won ? 1 : 0) - x.price - takerFeePerShare(x.price)), m = xs.reduce((a, y) => a + y, 0) / xs.length;
+  const se = Math.sqrt(xs.reduce((a, y) => a + (y - m) ** 2, 0) / (xs.length - 1)) / Math.sqrt(xs.length);
+  return `  per share ${m >= 0 ? "+" : ""}${(m * 100).toFixed(2)}c [${((m - 1.96 * se) * 100).toFixed(2)}, ${((m + 1.96 * se) * 100).toFixed(2)}]`;
+};
 console.log(`windows used ${used} (${new Date(FROM * 1000).toISOString().slice(0, 16)} .. ${new Date(TO * 1000).toISOString().slice(0, 16)})`);
-for (const v of VARIANTS) console.log(`${v.name.padEnd(34)} ${summary(bets.get(v.name)!)}`);
+for (const v of VARIANTS) console.log(`${v.name.padEnd(34)} ${summary(bets.get(v.name)!)}${perShare(bets.get(v.name)!)}`);
+console.log(`\nwho predicts the winner better (Brier score, lower is better), once per window at k seconds left:`);
+for (const [k, b] of brier) if (b.n) console.log(`  ${String(k).padStart(2)}s left  n=${b.n}  bot fair ${(b.fair / b.n).toFixed(4)}  market ${(b.pm / b.n).toFixed(4)}`);
 const all = bets.get(VARIANTS[0]!.name)!;
 console.log(`\ntheta 0.10, all times, by seconds left at entry:`);
 for (const [a, b] of [[240, 300], [180, 240], [120, 180], [60, 120], [10, 60]]) console.log(`  [${a}, ${b})`.padEnd(14) + summary(all.filter((x) => x.left >= a! && x.left < b!)));
