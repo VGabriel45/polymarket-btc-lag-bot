@@ -127,7 +127,8 @@ function render(d) {
 
   const open = snap.positions.reduce((s, p) => s + p.costUsd, 0);
   const streak = stats.currentStreak;
-  const stake = cfg.stakePct != null ? `${pct(cfg.stakePct, 1)} of balance` : usd(cfg.stakeUsd) + " fixed";
+  const stake = d.nextStakePct != null ? `${(d.nextStakePct * 100).toFixed(1)}% of balance` : usd(cfg.stakeUsd) + " fixed";
+  const rule = cfg.stakeAfterLossPct != null ? `next bet · ${(cfg.stakePct * 100).toFixed(1)}% base, ${(cfg.stakeAfterLossPct * 100).toFixed(1)}% after losses, +${(cfg.stakeWinStepPct * 100).toFixed(1)}% per win · ` : "";
   $("cards").innerHTML = [
     card("Balance", usd(r.balanceUsd), `started ${usd(cfg.startBalanceUsd, 0)} · ${usd(open)} in open bets`),
     card("Total P&L", sUsd(r.pnlUsd), r.returnOnStaked == null ? "" : `${(r.returnOnStaked * 100).toFixed(1)}% on ${usd(r.stakedUsd, 0)} staked`, tone(r.pnlUsd)),
@@ -136,7 +137,7 @@ function render(d) {
     card("Current streak", streak === 0 ? "—" : `${Math.abs(streak)} ${streak > 0 ? "win" : "loss"}${Math.abs(streak) === 1 ? "" : streak > 0 ? "s" : "es"}`, "in a row", tone(streak)),
     card("Longest streaks", `<span class="bad">${stats.longestLosingStreak}L</span> / <span class="good">${stats.longestWinningStreak}W</span>`, "losses / wins in a row"),
     card("Best / worst bet", stats.bestUsd == null ? "—" : `<span class="good">${sUsd(stats.bestUsd)}</span>`, stats.worstUsd == null ? "" : `worst ${sUsd(stats.worstUsd)}`),
-    card("Bet size", stake, `trigger gap ±${cfg.theta.toFixed(2)} · bets ${cfg.maxLeftSec}–${cfg.minLeftSec}s before close`),
+    card("Bet size", stake, `${rule}trigger gap ±${cfg.theta.toFixed(2)} · bets ${cfg.maxLeftSec}–${cfg.minLeftSec}s before close`),
   ].join("");
 
   chart(r.equity.map((x) => cfg.startBalanceUsd + x), cfg.startBalanceUsd);

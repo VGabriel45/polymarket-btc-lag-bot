@@ -70,3 +70,19 @@ test("stakeFor: fixed stake, or a share of the balance, never above free cash", 
   assert.equal(stakeFor({ stakeUsd: 100, stakePct: 0.03 }, 10_000, 120), 120);
   assert.equal(stakeFor({ stakeUsd: 100, stakePct: 0.03 }, 10_000, -5), 0);
 });
+
+test("stakePctFor: 0.5% after losses, +0.1% per win, a loss ending a win streak resets to 1%, capped at 3%", async () => {
+  const { stakePctFor } = await import("../src/lag/signal.js");
+  const cfg = { stakePct: 0.01, stakeAfterLossPct: 0.005, stakeWinStepPct: 0.001, stakeMaxPct: 0.03 };
+  const at = (seq: string) => stakePctFor(cfg, [...seq].map((c) => c === "W"))!.toFixed(4);
+  assert.equal(at(""), "0.0100");
+  assert.equal(at("L"), "0.0050");
+  assert.equal(at("LL"), "0.0050");
+  assert.equal(at("LLW"), "0.0060");
+  assert.equal(at("LLWW"), "0.0070");
+  assert.equal(at("LLWWL"), "0.0100");
+  assert.equal(at("LLWWLL"), "0.0050");
+  assert.equal(at("W"), "0.0110");
+  assert.equal(at("W".repeat(40)), "0.0300");
+  assert.equal(stakePctFor({ ...cfg, stakeAfterLossPct: null }, [false, false]), 0.01);
+});

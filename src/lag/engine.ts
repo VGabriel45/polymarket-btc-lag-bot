@@ -12,7 +12,7 @@ import { Books, ClobFeed, type ClobEvent } from "./clob.js";
 import { FairStore, type FairSnapshot } from "./fair.js";
 import { limitPrice, paperFill, type ArrivalBook, type FillResult } from "./fill.js";
 import { fetchWindow, windowStartSec, type WindowInfo } from "./gamma.js";
-import { decide, stakeFor, type Decision, type LagConfig, type Side } from "./signal.js";
+import { decide, stakeFor, stakePctFor, type Decision, type LagConfig, type Side } from "./signal.js";
 import { speedLine, speedSummary, type SpeedSignal } from "./speed.js";
 import { ledgerStats } from "./stats.js";
 import {
@@ -317,7 +317,8 @@ export class LagEngine {
     const ownState = d.side === "UP" ? upState : downState;
     const withRx = (s: BookState | null) => ({ ...topOf(s), rxMs: s?.rxMs ?? null });
     const cl = this.fair.latestChainlink(nowMs);
-    const stake = stakeFor(this.cfg, this.balance(), this.cash());
+    const pct = stakePctFor(this.cfg, this.ledger().map((r) => r.pnlUsd > 0));
+    const stake = stakeFor({ ...this.cfg, stakePct: pct }, this.balance(), this.cash());
     const sig: SignalRecord = {
       id, slug: info.slug, side: d.side, decidedAtMs: nowMs, secondsLeft: d.fair.secondsLeft, gap: d.gap, fair: d.fair,
       beatSource: w.beat!.source, upMid: d.upMid, book: { UP: withRx(upState), DOWN: withRx(downState) },
