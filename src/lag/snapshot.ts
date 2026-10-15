@@ -92,6 +92,8 @@ export type LagSnapshot = {
   /** Oldest first. */
   activity: Activity[];
   counts: { signals: number; filled: number; missed: number; settled: number };
+  /** Round trip to Polymarket's order server (GET /time over a kept-alive connection), last ~30 one-minute samples. */
+  orderRttMs: { p50: number; p90: number; n: number } | null;
 };
 
 const DOWN_AFTER_MS = 30_000;

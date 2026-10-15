@@ -69,7 +69,7 @@ const engine = new LagEngine(cfg, out, {
   log, record: process.env.LAG_RECORD === "1",
   onSnapshot: wantSnapshots ? (snap) => { latest = snap; if (!headless) emit?.({ snap, log: logTail }); } : undefined,
 });
-if (webPort > 0) startWeb(webPort, { snapshot: () => latest, ledger: () => engine.ledger(), signals: () => engine.signals() }, process.env.LAG_WEB_PASSWORD || null, log, process.env.LAG_NAME || "Lag Bot");
+if (webPort > 0) startWeb(webPort, { snapshot: () => latest, ledger: () => engine.ledger(), signals: () => engine.signals(), outcomes: () => engine.outcomes() }, process.env.LAG_WEB_PASSWORD || null, log, process.env.LAG_NAME || "Lag Bot");
 
 let ui: Instance | null = null;
 let stopping = false;

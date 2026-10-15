@@ -12,7 +12,7 @@ import { activityText, REASON_TEXT } from "../tui/lagText.js";
 
 const PAGE_HTML = readFileSync(new URL("./web.html", import.meta.url), "utf8");
 
-export type WebSource = { snapshot: () => LagSnapshot | null; ledger: () => readonly LedgerRow[]; signals: () => unknown[] };
+export type WebSource = { snapshot: () => LagSnapshot | null; ledger: () => readonly LedgerRow[]; signals: () => unknown[]; outcomes: () => unknown[] };
 
 export function webState(snap: LagSnapshot, ledger: readonly LedgerRow[]) {
   return {
@@ -49,7 +49,7 @@ export function startWeb(port: number, src: WebSource, password: string | null, 
       return;
     }
     if (path === "/api/bets") {
-      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify({ signals: src.signals(), ledger: src.ledger() }));
+      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify({ signals: src.signals(), ledger: src.ledger(), outcomes: src.outcomes() }));
       return;
     }
     if (path === "/" || path === "/index.html") {

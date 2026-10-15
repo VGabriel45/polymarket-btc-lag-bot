@@ -102,6 +102,7 @@ export class LagEngine {
   private lastSampledRx = 0;
   private lastTrade: { price: number; eventMs: number; tradeMs: number; rxMs: number } | null = null;
   private lastClobRx = 0;
+  private rtt: number[] = [];
   private lat: LatBucket = { binanceTrade: [], clob: [], chainlinkSpot: [], chainlinkTwap: [] };
   private clockOffsetMs: number | null = null;
   private settling = false;
@@ -148,6 +149,7 @@ export class LagEngine {
       this.log(`kline seed failed (${String(e)}); sigma needs ~60s of live mids`);
     }
     void this.measureClock();
+    void this.probeOrderRtt();
     this.bn.start();
     this.rtds.start();
     this.clob.start();
@@ -156,6 +158,7 @@ export class LagEngine {
       setInterval(() => this.everySecond(), 1_000),
       setInterval(() => void this.settle(), SETTLE_EVERY_MS),
       setInterval(() => this.flushLatency(), 60_000),
+      setInterval(() => void this.probeOrderRtt(), 60_000),
       setInterval(() => void this.measureClock(), 5 * 60_000),
       setInterval(() => this.logSummary(), SUMMARY_EVERY_MS),
     );
@@ -213,6 +216,18 @@ export class LagEngine {
     } catch { /* keep the previous offset */ }
   }
 
+  /** What a real order would pay in network time: one timed request to the CLOB, once a minute. */
+  private async probeOrderRtt(): Promise<void> {
+    const t0 = performance.now();
+    try {
+      const res = await fetch("https://clob.polymarket.com/time", { signal: AbortSignal.timeout(5_000) });
+      await res.text();
+      if (!res.ok) return;
+    } catch { return; }
+    this.rtt.push(performance.now() - t0);
+    if (this.rtt.length > 30) this.rtt.shift();
+  }
+
   private flushLatency(): void {
     const row: Record<string, unknown> = { k: "lat", rx: this.now(), clockOffsetMs: this.clockOffsetMs };
     for (const [k, v] of Object.entries(this.lat)) row[k] = quant(v);
@@ -266,6 +281,11 @@ export class LagEngine {
   /** Every signal record so far (filled, missed, interrupted), oldest first. */
   signals(): unknown[] {
     return this.store.signalRows<unknown>();
+  }
+
+  /** Gamma winners of every window the bot signalled in, missed ones included. */
+  outcomes(): unknown[] {
+    return this.store.outcomeRows();
   }
 
   /** Settled bets, oldest first. */
@@ -490,6 +510,10 @@ export class LagEngine {
       lagCheck: lagCheckOf([...this.signalHistory, ...this.pending.values()], this.cfg.latencyMs),
       activity: [...this.activity],
       counts: { signals: this.counts.signals, filled: this.counts.filled, missed: this.counts.missed, settled: this.counts.settled },
+      orderRttMs: this.rtt.length ? (() => {
+        const s = [...this.rtt].sort((a, b) => a - b);
+        return { p50: s[Math.floor(s.length / 2)]!, p90: s[Math.min(s.length - 1, Math.floor(s.length * 0.9))]!, n: s.length };
+      })() : null,
     };
   }
 
