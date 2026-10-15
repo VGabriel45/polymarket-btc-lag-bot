@@ -6,6 +6,8 @@
  *   LAG_DURATION_SEC=1200   stop by itself after this many seconds (default: run until SIGINT)
  *   LAG_START_BALANCE=10000 LAG_STAKE_PCT=0.03   stake 3% of the balance per bet instead of a fixed LAG_STAKE_USD
  *   PORT or LAG_WEB_PORT=8080 [LAG_WEB_PASSWORD=...]   serve the live web view (Railway sets PORT)
+ *   LAG_MIN_LEFT=10 LAG_MAX_LEFT=290   only bet with this many seconds left in the window
+ *   LAG_NAME="Lag bot"   title of the web view
  *   LAG_RECORD=1   also write the millisecond recorder (events.jsonl, ~2.5 GB/day); off by default
  *   --headless or LAG_HEADLESS=1   one console line per second instead of the dashboard (the default off a TTY)
  */
@@ -37,6 +39,8 @@ const cfg: LagConfig = {
   stakeUsd: envNum("LAG_STAKE_USD", DEFAULT_CONFIG.stakeUsd, (x) => x > 0),
   startBalanceUsd: envNum("LAG_START_BALANCE", DEFAULT_CONFIG.startBalanceUsd, (x) => x > 0),
   stakePct: process.env.LAG_STAKE_PCT ? envNum("LAG_STAKE_PCT", 0, (x) => x > 0 && x <= 1) : null,
+  minLeftSec: envNum("LAG_MIN_LEFT", DEFAULT_CONFIG.minLeftSec, (x) => x >= 0 && x < 300),
+  maxLeftSec: envNum("LAG_MAX_LEFT", DEFAULT_CONFIG.maxLeftSec, (x) => x > 0 && x <= 300),
   volScale: calibration.volScale ?? DEFAULT_CONFIG.volScale,
 };
 const out = resolve(process.env.LAG_OUT || "data/lag-paper");
@@ -61,7 +65,7 @@ const engine = new LagEngine(cfg, out, {
   log, record: process.env.LAG_RECORD === "1",
   onSnapshot: wantSnapshots ? (snap) => { latest = snap; if (!headless) emit?.({ snap, log: logTail }); } : undefined,
 });
-if (webPort > 0) startWeb(webPort, { snapshot: () => latest, ledger: () => engine.ledger(), signals: () => engine.signals() }, process.env.LAG_WEB_PASSWORD || null, log);
+if (webPort > 0) startWeb(webPort, { snapshot: () => latest, ledger: () => engine.ledger(), signals: () => engine.signals() }, process.env.LAG_WEB_PASSWORD || null, log, process.env.LAG_NAME || "Lag Bot");
 
 let ui: Instance | null = null;
 let stopping = false;

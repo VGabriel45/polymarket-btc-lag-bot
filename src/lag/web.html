@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Lag Bot Live</title>
+<title>__BOT_NAME__</title>
 <style>
   :root {
     --bg: #0d1110; --panel: #141a18; --line: #24302b; --text: #d7e3dc; --dim: #7d8f86;
@@ -55,7 +55,7 @@
 <body>
 <main>
   <header>
-    <h1>Lag Bot</h1><span class="tag">PAPER MODE</span>
+    <h1>__BOT_NAME__</h1><span class="tag">PAPER MODE</span>
     <span class="muted" id="uptime"></span>
     <div class="feeds" id="feeds"></div>
   </header>
@@ -136,7 +136,7 @@ function render(d) {
     card("Current streak", streak === 0 ? "—" : `${Math.abs(streak)} ${streak > 0 ? "win" : "loss"}${Math.abs(streak) === 1 ? "" : streak > 0 ? "s" : "es"}`, "in a row", tone(streak)),
     card("Longest streaks", `<span class="bad">${stats.longestLosingStreak}L</span> / <span class="good">${stats.longestWinningStreak}W</span>`, "losses / wins in a row"),
     card("Best / worst bet", stats.bestUsd == null ? "—" : `<span class="good">${sUsd(stats.bestUsd)}</span>`, stats.worstUsd == null ? "" : `worst ${sUsd(stats.worstUsd)}`),
-    card("Bet size", stake, `trigger gap ±${cfg.theta.toFixed(2)}`),
+    card("Bet size", stake, `trigger gap ±${cfg.theta.toFixed(2)} · bets ${cfg.maxLeftSec}–${cfg.minLeftSec}s before close`),
   ].join("");
 
   chart(r.equity.map((x) => cfg.startBalanceUsd + x), cfg.startBalanceUsd);

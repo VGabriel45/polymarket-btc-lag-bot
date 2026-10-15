@@ -31,7 +31,8 @@ function authorized(req: IncomingMessage, password: string | null): boolean {
   return decoded.slice(decoded.indexOf(":") + 1) === password;
 }
 
-export function startWeb(port: number, src: WebSource, password: string | null, log: (l: string) => void): Server {
+export function startWeb(port: number, src: WebSource, password: string | null, log: (l: string) => void, name = "Lag Bot"): Server {
+  const page = PAGE_HTML.replaceAll("__BOT_NAME__", name.replace(/[<>&"]/g, ""));
   const server = createServer((req, res) => {
     if (!authorized(req, password)) {
       res.writeHead(401, { "WWW-Authenticate": 'Basic realm="lag bot"' }).end("auth required");
@@ -50,7 +51,7 @@ export function startWeb(port: number, src: WebSource, password: string | null, 
       return;
     }
     if (path === "/" || path === "/index.html") {
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(PAGE_HTML);
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(page);
       return;
     }
     res.writeHead(404).end("not found");
