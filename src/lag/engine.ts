@@ -14,6 +14,7 @@ import { limitPrice, paperFill, type ArrivalBook, type FillResult } from "./fill
 import { fetchWindow, windowStartSec, type WindowInfo } from "./gamma.js";
 import { decide, stakeFor, type Decision, type LagConfig, type Side } from "./signal.js";
 import { speedLine, speedSummary, type SpeedSignal } from "./speed.js";
+import { ledgerStats } from "./stats.js";
 import {
   feedsOf, headlessLine, lagCheckOf, summarizeLedger, viewPosition, type Activity, type LagSnapshot, type SignalOutcome, type WindowView,
 } from "./snapshot.js";
@@ -262,6 +263,11 @@ export class LagEngine {
     return this.windows.get(windowStartSec(nowMs)) ?? null;
   }
 
+  /** Settled bets, oldest first. */
+  ledger(): readonly LedgerRow[] {
+    return [...this.store.ledgerRows()].sort((a, b) => a.settledAtMs - b.settledAtMs);
+  }
+
   /** Start balance plus settled P&L. */
   private balance(): number {
     return this.cfg.startBalanceUsd + this.store.ledgerRows().reduce((s, r) => s + r.pnlUsd, 0);
@@ -277,16 +283,8 @@ export class LagEngine {
     const rows = this.store.ledgerRows();
     const pnl = rows.reduce((s, r) => s + r.pnlUsd, 0), staked = rows.reduce((s, r) => s + r.costUsd, 0);
     const won = rows.filter((r) => r.pnlUsd > 0).length;
-    let run = 0, peak = 0, maxDd = 0, streak = 0, worstStreak = 0;
-    for (const r of [...rows].sort((a, b) => a.settledAtMs - b.settledAtMs)) {
-      run += r.pnlUsd;
-      peak = Math.max(peak, run);
-      maxDd = Math.max(maxDd, peak - run);
-      streak = r.pnlUsd < 0 ? streak + 1 : 0;
-      worstStreak = Math.max(worstStreak, streak);
-    }
-    const worst = rows.reduce((m, r) => Math.min(m, r.pnlUsd), 0);
-    this.log(`RESULTS balance ${this.balance().toFixed(2)} cash ${this.cash().toFixed(2)} settled ${rows.length} won ${won} pnl ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} staked ${staked.toFixed(2)} open ${this.store.open().length} worst ${worst.toFixed(2)} longestLosingStreak ${worstStreak} maxDrawdown ${maxDd.toFixed(2)}`);
+    const st = ledgerStats(rows, this.cfg.startBalanceUsd);
+    this.log(`RESULTS balance ${this.balance().toFixed(2)} cash ${this.cash().toFixed(2)} settled ${rows.length} won ${won} pnl ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} staked ${staked.toFixed(2)} open ${this.store.open().length} worst ${(st.worstUsd ?? 0).toFixed(2)} longestLosingStreak ${st.longestLosingStreak} maxDrawdown ${st.maxDrawdownUsd.toFixed(2)}`);
     const winner = new Map(this.store.outcomeRows().map((o) => [o.slug, o.winner] as const));
     this.log(speedLine(speedSummary(this.store.signalRows<SpeedSignal>(), winner)));
   }

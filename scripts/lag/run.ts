@@ -5,6 +5,7 @@
  *   LAG_THETA=0.2 LAG_LATENCY_MS=250 LAG_SLIPPAGE=0.02 LAG_STAKE_USD=100 LAG_MAX_PER_WINDOW=1 LAG_OUT=data/lag-paper
  *   LAG_DURATION_SEC=1200   stop by itself after this many seconds (default: run until SIGINT)
  *   LAG_START_BALANCE=10000 LAG_STAKE_PCT=0.03   stake 3% of the balance per bet instead of a fixed LAG_STAKE_USD
+ *   PORT or LAG_WEB_PORT=8080 [LAG_WEB_PASSWORD=...]   serve the live web view (Railway sets PORT)
  *   LAG_RECORD=1   also write the millisecond recorder (events.jsonl, ~2.5 GB/day); off by default
  *   --headless or LAG_HEADLESS=1   one console line per second instead of the dashboard (the default off a TTY)
  */
@@ -13,6 +14,8 @@ import { resolve } from "node:path";
 import React from "react";
 import { render, type Instance } from "ink";
 import { LagEngine } from "../../src/lag/engine.js";
+import type { LagSnapshot } from "../../src/lag/snapshot.js";
+import { startWeb } from "../../src/lag/web.js";
 import { DEFAULT_CONFIG, type LagConfig } from "../../src/lag/signal.js";
 import { LagApp, type LagFrame } from "../../src/tui/LagApp.js";
 
@@ -51,7 +54,14 @@ const log = headless
       if (logTail.length > LOG_KEEP) logTail.splice(0, logTail.length - LOG_KEEP);
     };
 log(`lag paper: out=${out} ${JSON.stringify(cfg)}${durationSec ? ` duration=${durationSec}s` : ""}`);
-const engine = new LagEngine(cfg, out, { log, record: process.env.LAG_RECORD === "1", onSnapshot: headless ? undefined : (snap) => emit?.({ snap, log: logTail }) });
+const webPort = Number(process.env.LAG_WEB_PORT || process.env.PORT || 0);
+let latest: LagSnapshot | null = null;
+const wantSnapshots = !headless || webPort > 0;
+const engine = new LagEngine(cfg, out, {
+  log, record: process.env.LAG_RECORD === "1",
+  onSnapshot: wantSnapshots ? (snap) => { latest = snap; if (!headless) emit?.({ snap, log: logTail }); } : undefined,
+});
+if (webPort > 0) startWeb(webPort, { snapshot: () => latest, ledger: () => engine.ledger() }, process.env.LAG_WEB_PASSWORD || null, log);
 
 let ui: Instance | null = null;
 let stopping = false;
