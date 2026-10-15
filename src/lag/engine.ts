@@ -263,6 +263,11 @@ export class LagEngine {
     return this.windows.get(windowStartSec(nowMs)) ?? null;
   }
 
+  /** Every signal record so far (filled, missed, interrupted), oldest first. */
+  signals(): unknown[] {
+    return this.store.signalRows<unknown>();
+  }
+
   /** Settled bets, oldest first. */
   ledger(): readonly LedgerRow[] {
     return [...this.store.ledgerRows()].sort((a, b) => a.settledAtMs - b.settledAtMs);

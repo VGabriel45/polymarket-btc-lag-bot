@@ -19,6 +19,8 @@ export type FairSnapshot = {
   binanceRxMs: number;
   basis: number;
   basisN: number;
+  /** Max minus min of the basis samples in the window: how much Binance and Chainlink drifted apart lately. */
+  basisSpread: number;
   S: number;
   sigma: number;
   secondsLeft: number;
@@ -90,7 +92,7 @@ export class FairStore {
     return lastAtOrBefore(this.cl, tMs, (x) => x.rxMs);
   }
 
-  basisAt(tMs: number): { basis: number; n: number } | null {
+  basisAt(tMs: number): { basis: number; n: number; spread: number } | null {
     const xs: number[] = [];
     for (const p of this.clAsOf(tMs)) {
       if (p.tsMs <= tMs - BASIS_WINDOW_MS || p.tsMs > tMs) continue;
@@ -98,7 +100,7 @@ export class FairStore {
       const m = this.midAt(Math.min(p.tsMs, p.rxMs));
       if (m && m.rxMs > p.tsMs - 2_000) xs.push(p.value - m.mid);
     }
-    return xs.length ? { basis: median(xs), n: xs.length } : null;
+    return xs.length ? { basis: median(xs), n: xs.length, spread: Math.max(...xs) - Math.min(...xs) } : null;
   }
 
   /** Per-second vol of the 1s-sampled Binance mid over the 600 complete seconds before T (the basis shift cancels). */
@@ -143,7 +145,7 @@ export function computeFair(store: FairStore, tMs: number, w: { endMs: number; b
     beat: w.beat, spotNow: S, secondsLeft, finalWindowSum: fin.sum, finalWindowCount: fin.count, sigmaPerSec: sigma, volScale,
   });
   return {
-    atMs: tMs, binanceMid: m.mid, binanceRxMs: m.rxMs, basis: b.basis, basisN: b.n, S, sigma, secondsLeft,
+    atMs: tMs, binanceMid: m.mid, binanceRxMs: m.rxMs, basis: b.basis, basisN: b.n, basisSpread: b.spread, S, sigma, secondsLeft,
     finalSum: fin.sum, finalCount: fin.count, beat: w.beat, fair: est.pUp,
   };
 }
