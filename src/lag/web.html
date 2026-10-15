@@ -131,7 +131,7 @@ function render(d) {
   const open = snap.positions.reduce((s, p) => s + p.costUsd, 0);
   const streak = stats.currentStreak;
   const stake = d.nextStakePct != null ? `${(d.nextStakePct * 100).toFixed(1)}% of balance` : usd(cfg.stakeUsd) + " fixed";
-  const rule = cfg.stakeAfterLossPct != null ? `next bet · ${(cfg.stakePct * 100).toFixed(1)}% base, ${(cfg.stakeAfterLossPct * 100).toFixed(1)}% after losses, +${(cfg.stakeWinStepPct * 100).toFixed(1)}% per win · ` : "";
+  const rule = cfg.stakeReducedPct != null ? `next bet · ${(cfg.stakePct * 100).toFixed(1)}%, ${(cfg.stakeReducedPct * 100).toFixed(1)}% after ${cfg.lossStreak} losses in a row · ` : "";
   $("cards").innerHTML = [
     card("Balance", usd(r.balanceUsd), `started ${usd(cfg.startBalanceUsd, 0)} · ${usd(open)} in open bets`),
     card("Total P&L", sUsd(r.pnlUsd), r.returnOnStaked == null ? "" : `${(r.returnOnStaked * 100).toFixed(1)}% on ${usd(r.stakedUsd, 0)} staked`, tone(r.pnlUsd)),

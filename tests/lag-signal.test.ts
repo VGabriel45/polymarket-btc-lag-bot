@@ -71,20 +71,23 @@ test("stakeFor: fixed stake, or a share of the balance, never above free cash", 
   assert.equal(stakeFor({ stakeUsd: 100, stakePct: 0.03 }, 10_000, -5), 0);
 });
 
-test("stakePctFor: 0.5% after losses, +0.1% per win, a loss ending a win streak resets to 1%, capped at 3%", async () => {
+test("stakePctFor: 2%, 0.5% after 3 straight losses (a second 0.5% if that loses), then 2% again with a fresh count", async () => {
   const { stakePctFor } = await import("../src/lag/signal.js");
-  const cfg = { stakePct: 0.01, stakeAfterLossPct: 0.005, stakeWinStepPct: 0.001, stakeMaxPct: 0.03 };
+  const cfg = { stakePct: 0.02, stakeReducedPct: 0.005, lossStreak: 3 };
   const at = (seq: string) => stakePctFor(cfg, [...seq].map((c) => c === "W"))!.toFixed(4);
-  assert.equal(at(""), "0.0100");
-  assert.equal(at("L"), "0.0050");
-  assert.equal(at("LL"), "0.0050");
-  assert.equal(at("LLW"), "0.0060");
-  assert.equal(at("LLWW"), "0.0070");
-  assert.equal(at("LLWWL"), "0.0100");
-  assert.equal(at("LLWWLL"), "0.0050");
-  assert.equal(at("W"), "0.0110");
-  assert.equal(at("W".repeat(40)), "0.0300");
-  assert.equal(stakePctFor({ ...cfg, stakeAfterLossPct: null }, [false, false]), 0.01);
+  assert.equal(at(""), "0.0200");
+  assert.equal(at("LL"), "0.0200");
+  assert.equal(at("LLL"), "0.0050");
+  assert.equal(at("LLLW"), "0.0200");
+  assert.equal(at("LLLL"), "0.0050");
+  assert.equal(at("LLLLL"), "0.0200");
+  assert.equal(at("LLLLW"), "0.0200");
+  assert.equal(at("LLLLLL"), "0.0200");
+  assert.equal(at("LLLLLLL"), "0.0200");
+  assert.equal(at("LLLLLLLL"), "0.0050");
+  assert.equal(at("LLWLLL"), "0.0050");
+  assert.equal(at("LLWLL"), "0.0200");
+  assert.equal(stakePctFor({ ...cfg, stakeReducedPct: null }, [false, false, false]), 0.02);
 });
 
 test("orderLatencyMs: measured median round trip plus signing when enabled, fixed delay otherwise or before any sample", async () => {
@@ -98,7 +101,7 @@ test("orderLatencyMs: measured median round trip plus signing when enabled, fixe
 test("provisionalWon: market at >= 95c counts as won, <= 5c as lost, otherwise unknown", async () => {
   const { provisionalWon, stakePctFor } = await import("../src/lag/signal.js");
   assert.deepEqual([0.99, 0.95, 0.94, 0.5, 0.06, 0.05, 0.01, null].map(provisionalWon), [true, true, null, null, null, false, false, null]);
-  const cfg = { stakePct: 0.01, stakeAfterLossPct: 0.005, stakeWinStepPct: 0.001, stakeMaxPct: 0.03 };
-  // settled: lost, won (1.1%); then an unsettled bet the market already shows lost: a loss ending a win streak -> 1%
-  assert.equal(stakePctFor(cfg, [false, true, provisionalWon(0.02)!]), 0.01);
+  const cfg = { stakePct: 0.02, stakeReducedPct: 0.005, lossStreak: 3 };
+  // two settled losses, then an unsettled bet the market already shows lost: third loss in a row -> 0.5%
+  assert.equal(stakePctFor(cfg, [false, false, provisionalWon(0.02)!]), 0.005);
 });

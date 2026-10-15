@@ -16,11 +16,10 @@ export type LagConfig = {
   startBalanceUsd: number;
   /** Stake this fraction of the current balance per bet (capped by cash); null stakes a fixed stakeUsd. */
   stakePct: number | null;
-  /** Streak sizing (null = off): after a loss that follows a loss (or opens the run) stake this; a loss that ends a
-   * win streak resets to stakePct; each win adds stakeWinStepPct; never above stakeMaxPct. */
-  stakeAfterLossPct: number | null;
-  stakeWinStepPct: number;
-  stakeMaxPct: number;
+  /** Loss-streak sizing (null = off): after lossStreak losses in a row at stakePct, bet this; if that bet loses, one
+   * more at this; then back to stakePct whatever the result, with the loss count starting over. */
+  stakeReducedPct: number | null;
+  lossStreak: number;
   volScale: number;
   minLeftSec: number;
   maxLeftSec: number;
@@ -29,7 +28,7 @@ export type LagConfig = {
 };
 
 export const DEFAULT_CONFIG: LagConfig = {
-  theta: 0.2, maxPerWindow: 1, latencyMs: 250, latencyFromRtt: false, latencyExtraMs: 10, slippage: 0.02, stakeUsd: 100, startBalanceUsd: 10_000, stakePct: null, stakeAfterLossPct: null, stakeWinStepPct: 0.001, stakeMaxPct: 0.03, volScale: 1.2,
+  theta: 0.2, maxPerWindow: 1, latencyMs: 250, latencyFromRtt: false, latencyExtraMs: 10, slippage: 0.02, stakeUsd: 100, startBalanceUsd: 10_000, stakePct: null, stakeReducedPct: null, lossStreak: 3, volScale: 1.2,
   minLeftSec: 10, maxLeftSec: 290, maxChainlinkAgeMs: 5_000, maxBinanceAgeMs: 2_000,
 };
 
@@ -46,15 +45,19 @@ export function provisionalWon(winChance: number | null): boolean | null {
   return winChance >= 0.95 ? true : winChance <= 0.05 ? false : null;
 }
 
-/** Share of the balance for the next bet, from the settled results so far (oldest first; true = won). */
-export function stakePctFor(cfg: Pick<LagConfig, "stakePct" | "stakeAfterLossPct" | "stakeWinStepPct" | "stakeMaxPct">, results: readonly boolean[]): number | null {
-  if (cfg.stakePct == null || cfg.stakeAfterLossPct == null) return cfg.stakePct;
-  let pct = cfg.stakePct, prevWon: boolean | null = null;
+/** Share of the balance for the next bet, from the results so far (oldest first; true = won). */
+export function stakePctFor(cfg: Pick<LagConfig, "stakePct" | "stakeReducedPct" | "lossStreak">, results: readonly boolean[]): number | null {
+  if (cfg.stakePct == null || cfg.stakeReducedPct == null) return cfg.stakePct;
+  // normal: counting losses at the full stake; reduced1/reduced2: the first and second bet at the reduced stake.
+  let mode: "normal" | "reduced1" | "reduced2" = "normal", losses = 0;
   for (const won of results) {
-    pct = won ? Math.min(cfg.stakeMaxPct, pct + cfg.stakeWinStepPct) : prevWon === true ? cfg.stakePct : cfg.stakeAfterLossPct;
-    prevWon = won;
+    if (mode === "normal") {
+      losses = won ? 0 : losses + 1;
+      if (losses >= cfg.lossStreak) { mode = "reduced1"; losses = 0; }
+    } else if (mode === "reduced1") mode = won ? "normal" : "reduced2";
+    else mode = "normal";
   }
-  return pct;
+  return mode === "normal" ? cfg.stakePct : cfg.stakeReducedPct;
 }
 
 /** Dollars to put on one bet: a fixed stake, or stakePct of the balance (start + settled P&L), never more than free cash. */
