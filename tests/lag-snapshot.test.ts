@@ -187,3 +187,15 @@ test("strategies on shared feeds: each keeps its own bets, balance and trigger; 
   })));
   assert.deepEqual(tabs.map((t) => [t.key, t.trades]), [["main", 0], ["gap20", 1]]);
 });
+
+test("settled bets show the gap seen when they were placed, taken from the signal for bets that predate the field", () => {
+  const dir = mkdtempSync(join(tmpdir(), "lag-gap-"));
+  const s = new LagStore(dir);
+  const a = `btc-updown-5m-${START - 900}`, b = `btc-updown-5m-${START - 600}`;
+  s.addPosition({ ...pos, id: `${a}#1`, slug: a, signalId: `${a}#1` });
+  s.addPosition({ ...pos, id: `${b}#1`, slug: b, signalId: `${b}#1`, gap: 0.21 });
+  s.appendSignal({ id: `${a}#1`, slug: a, side: "UP", gap: 0.13, upMid: 0.5, decisionAsk: 0.5, followUpMid: {}, shadow: {} });
+  for (const slug of [a, b]) s.settle({ slug, winner: "UP", priceToBeat: null, finalPrice: null, atMs: END_MS - 200_000 });
+  const engine = new LagEngine(DEFAULT_CONFIG, dir, { log: () => {}, now: () => END_MS - 60_000 });
+  assert.deepEqual(engine.ledger().map((r) => r.gap), [0.13, 0.21]);
+});

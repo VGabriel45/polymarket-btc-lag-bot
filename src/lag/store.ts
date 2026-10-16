@@ -23,6 +23,8 @@ export type Position = {
   signalId: string;
   /** Where the bot ran when it placed this bet (e.g. "SE"), so merged histories stay separable. */
   site?: string;
+  /** Bot's UP chance minus Polymarket's UP price when the bet was decided (bets before this field: see the signal). */
+  gap?: number;
 };
 
 export type LedgerRow = Omit<Position, "tokenId"> & {

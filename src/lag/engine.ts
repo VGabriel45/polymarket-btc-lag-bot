@@ -101,6 +101,8 @@ class Account {
   /** Signals of earlier runs plus this run's, for the lag check. */
   readonly signalHistory: SignalOutcome[];
   readonly lastWinChance = new Map<string, number>();
+  /** Gap at decision by signal id, for bets placed before positions carried it. */
+  readonly gapById = new Map<string, number>();
   /** Gamma winners by slug, for valuing shadow fills; refreshed when windows settle. */
   winners: Map<string, Side>;
   lastDecision: Decision | null = null;
@@ -110,13 +112,21 @@ class Account {
   constructor(readonly key: string, readonly cfg: LagConfig, readonly outDir: string, record: boolean) {
     this.store = new LagStore(outDir, record);
     this.winners = new Map(this.store.outcomeRows().map((o) => [o.slug, o.winner] as const));
-    this.signalHistory = this.store.signalRows<SignalOutcome>();
+    const sigs = this.store.signalRows<SignalOutcome & { id?: string; gap?: number }>();
+    this.signalHistory = sigs;
+    for (const s of sigs) if (s.id && typeof s.gap === "number") this.gapById.set(s.id, s.gap);
     for (const r of this.store.ledgerRows().slice(-10)) this.activity.push(settleActivity(r));
   }
 
   /** Settled bets, oldest first. */
   ledger(): readonly LedgerRow[] {
-    return [...this.store.ledgerRows()].sort((a, b) => a.settledAtMs - b.settledAtMs);
+    return [...this.store.ledgerRows()].sort((a, b) => a.settledAtMs - b.settledAtMs).map((r) => this.withGap(r));
+  }
+
+  withGap<T extends { signalId: string; gap?: number }>(r: T): T {
+    if (r.gap != null) return r;
+    const gap = this.gapById.get(r.signalId);
+    return gap == null ? r : { ...r, gap };
   }
 
   /** Start balance plus settled P&L. */
@@ -457,6 +467,7 @@ export class LagEngine {
       ...(cfg.site ? { site: cfg.site } : {}),
     };
     a.pending.set(id, sig);
+    a.gapById.set(id, d.gap);
     a.counts.signals++;
     this.log(`${tag}SIGNAL ${id} ${d.side} left=${d.fair.secondsLeft.toFixed(1)}s fair=${d.fair.fair.toFixed(3)} upMid=${d.upMid.toFixed(3)} gap=${fmtSigned(d.gap)} ask=${d.decisionAsk} limit=${limit}`);
     this.note(a, { kind: "SIGNAL", atMs: nowMs, id, side: d.side, gap: d.gap, ask: d.decisionAsk, limit });
@@ -473,7 +484,7 @@ export class LagEngine {
         a.counts.filled++;
         a.store.addPosition({
           id, slug: info.slug, side: d.side, tokenId, shares: r.fill.shares, avgPrice: r.fill.avgPrice, costUsd: r.fill.costUsd,
-          feeUsd: r.fill.feeUsd, openedAtMs: r.arrivalMs, signalId: id, ...(cfg.site ? { site: cfg.site } : {}),
+          feeUsd: r.fill.feeUsd, openedAtMs: r.arrivalMs, signalId: id, gap: d.gap, ...(cfg.site ? { site: cfg.site } : {}),
         });
         this.log(`${tag}FILL ${id} ${d.side} ${r.fill.shares} @ ${r.fill.avgPrice.toFixed(4)} cost $${r.fill.costUsd.toFixed(2)}${r.fill.partial ? " (partial)" : ""} arrival ask=${r.book.ask}`);
         this.note(a, {
@@ -623,7 +634,7 @@ export class LagEngine {
         book: this.lastClobRx ? nowMs - this.lastClobRx : null,
       }, this.cfg),
       window: w && this.windowView(a, w, nowMs, cl?.value ?? null),
-      positions: a.store.open().map((p) => withVerdict(viewPosition(p, nowMs, this.books.latest(p.tokenId)), a.lastWinChance.get(p.id) ?? null)),
+      positions: a.store.open().map((p) => withVerdict(viewPosition(a.withGap(p), nowMs, this.books.latest(p.tokenId)), a.lastWinChance.get(p.id) ?? null)),
       results: summarizeLedger(a.store.ledgerRows(), a.cfg.startBalanceUsd),
       lagCheck: lagCheckOf([...a.signalHistory, ...a.pending.values()], this.orderLatencyMs(a), a.winners),
       activity: [...a.activity],

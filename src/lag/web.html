@@ -139,6 +139,7 @@ const TZ = new Intl.DateTimeFormat("en-GB", { timeZoneName: "short" }).formatToP
 const winLabel = (slug) => hhmm(Number(String(slug).split("#")[0].split("-").pop()) * 1000);
 const age = (ms) => (ms == null ? "no data" : ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`);
 const dur = (ms) => { const m = Math.floor(ms / 60000); return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`; };
+const gapPts = (g) => (g == null ? "—" : (Math.abs(g) * 100).toFixed(1) + " pts");
 const cents = (v) => (v >= 0 ? "+" : "") + (v * 100).toFixed(1) + "¢";
 const FEED = { binance: "Binance", chainlink: "Chainlink", book: "Polymarket" };
 const DOT = { ok: "var(--up)", stale: "var(--amber)", down: "var(--down)" };
@@ -322,7 +323,7 @@ function Charts({ snap, rows, equity }) {
         window=${wins.odds} onWindowChange=${set("odds")} loading=${up.length === 0} formatValue=${(v) => v.toFixed(1) + "%"}
         referenceLine=${bet ? { value: (bet.side === "UP" ? bet.avgPrice : 1 - bet.avgPrice) * 100, label: `bet ${bet.side}` } : undefined} />
     <//>
-    <${ChartPanel} title="Gap vs the trigger" sub="How far apart the two odds lines are. Above the dashed line, the bot bets." height=${190}>
+    <${ChartPanel} title="Gap, second by second" sub="How far the bot's UP chance is from Polymarket's UP price, in points. When it rises above the dashed trigger line, the bot bets (once per window)." height=${190}>
       <${Liveline} ...${common} data=${gap} value=${lastV(gap)} color="#f3b44a" window=${wins.gap} onWindowChange=${set("gap")}
         loading=${gap.length === 0} momentum=${false} badge=${false} formatValue=${(v) => v.toFixed(1) + " pts"}
         referenceLine=${{ value: theta * 100, label: "trigger" }} />
@@ -339,13 +340,14 @@ function Charts({ snap, rows, equity }) {
 function OpenBets({ list }) {
   return html`<section className="panel"><h2>Open bets</h2><p className="sub">Bets waiting for their window to end and settle.</p>
     ${!list.length ? html`<div className="empty">No open bets. The bot bets when the gap crosses the trigger.</div>` : html`<div className="scroll"><table>
-      <thead><tr><th>Window</th><th>Side</th><th className="r">Staked</th><th className="r">Price</th><th className="r">Profit now</th><th className="r">Pays if it wins</th><th className="r">Win chance</th></tr></thead>
+      <thead><tr><th>Window</th><th>Side</th><th className="r">Gap</th><th className="r">Staked</th><th className="r">Price</th><th className="r">Profit now</th><th className="r">Pays if it wins</th><th className="r">Win chance</th></tr></thead>
       <tbody>${list.map((p) => {
         const chance = p.winChance ?? p.lastWinChance, pnl = p.unrealizedUsd ?? p.likelyPnlUsd;
         return html`<tr key=${p.id}>
           <td>${winLabel(p.slug)}${p.likely ? html`<span className=${"verdict " + (p.likely === "won" ? "good" : "bad")}>likely ${p.likely}</span>`
             : p.status === "awaiting" ? html`<span className="verdict dim">waiting for result</span>` : null}</td>
           <td><span className=${"side " + p.side}>${p.side}</span></td>
+          <td className="r">${gapPts(p.gap)}</td>
           <td className="r">${usd(p.costUsd)}</td><td className="r">${(p.avgPrice * 100).toFixed(1)}¢</td>
           <td className=${"r " + tone(pnl ?? 0)}>${pnl == null ? "—" : M(sUsd(pnl) + (p.unrealizedUsd == null && !p.likely ? " expected" : ""))}</td>
           <td className="r good">${sUsd(p.paysIfWinUsd)}</td>
@@ -359,12 +361,42 @@ function Settled({ list, start, pnl }) {
   const rows = list.map((t) => { const after = bal; bal -= t.pnlUsd; return { t, after }; });
   return html`<section className="panel"><h2>Settled bets</h2><p className="sub">Newest first${list.length >= 200 ? ", latest 200 shown" : ""}.</p>
     ${!list.length ? html`<div className="empty">No settled bets yet.</div>` : html`<div className="scroll tall"><table>
-      <thead><tr><th>Settled</th><th>Window</th><th>Bet</th><th>Result</th><th className="r">Staked</th><th className="r">Price</th><th className="r">Profit</th><th className="r">Balance</th></tr></thead>
+      <thead><tr><th>Settled</th><th>Window</th><th>Bet</th><th className="r">Gap</th><th>Result</th><th className="r">Staked</th><th className="r">Price</th><th className="r">Profit</th><th className="r">Balance</th></tr></thead>
       <tbody>${rows.map(({ t, after }) => html`<tr key=${t.id}>
-        <td className="dim">${hhmm(t.settledAtMs)}</td><td>${winLabel(t.slug)}</td><td><span className=${"side " + t.side}>${t.side}</span></td>
+        <td className="dim">${hhmm(t.settledAtMs)}</td><td>${winLabel(t.slug)}</td><td><span className=${"side " + t.side}>${t.side}</span></td><td className="r">${gapPts(t.gap)}</td>
         <td className=${t.side === t.winner ? "good" : "bad"}>${t.side === t.winner ? "Won" : "Lost"}</td>
         <td className="r">${usd(t.costUsd)}</td><td className="r">${(t.avgPrice * 100).toFixed(1)}¢</td>
         <td className=${"r " + tone(t.pnlUsd)}>${sUsd(t.pnlUsd)}</td><td className="r">${usd(after)}</td></tr>`)}</tbody></table></div>`}
+  </section>`;
+}
+
+// Every settled bet as a dot: how big the gap was when the bot bet, won (green) or lost (red), against the trigger.
+function GapAtBet({ equity, theta }) {
+  const pts = (equity ?? []).filter((e) => e.gap != null);
+  if (!pts.length) return html`<section className="panel"><h2>Gap when each bet was placed</h2><div className="empty">No settled bets with a recorded gap yet.</div></section>`;
+  const W = 1000, H = 230, L = 46, R = 10, T = 12, B = 26;
+  const top = Math.max(30, Math.ceil(Math.max(...pts.map((p) => Math.abs(p.gap) * 100)) / 5) * 5);
+  const x = (i) => L + (pts.length === 1 ? (W - L - R) / 2 : (i / (pts.length - 1)) * (W - L - R));
+  const y = (v) => T + (1 - v / top) * (H - T - B);
+  const trig = theta * 100;
+  const ticks = [0, 10, 20, 30, 40, 50].filter((v) => v <= top);
+  const bands = [[0, 2, "Up to 2 pts over the trigger"], [2, 5, "2 to 5 pts over"], [5, 999, "More than 5 pts over"]].map(([lo, hi, label]) => {
+    const rs = pts.filter((p) => { const over = Math.abs(p.gap) * 100 - trig; return over >= lo && over < hi; });
+    return { label, n: rs.length, won: rs.filter((p) => p.won).length, ps: rs.length ? rs.reduce((s, p) => s + p.perShare, 0) / rs.length : null };
+  });
+  return html`<section className="panel" style=${{ marginBottom: 14 }}><h2>Gap when each bet was placed</h2>
+    <p className="sub">Each dot is one settled bet, oldest on the left: green won, red lost. The dashed line is this strategy's trigger. The bot bets on the first price update where the gap crosses it, so most dots sit just above it.</p>
+    <svg viewBox=${`0 0 ${W} ${H}`} style=${{ width: "100%", height: "auto", display: "block" }} role="img" aria-label="Gap at each bet">
+      ${ticks.map((v) => html`<g key=${v}><line x1=${L} x2=${W - R} y1=${y(v)} y2=${y(v)} stroke="#1c283d" /><text x=${L - 8} y=${y(v) + 4} fill="#8494ad" font-size="12" text-anchor="end">${v}</text></g>`)}
+      <line x1=${L} x2=${W - R} y1=${y(trig)} y2=${y(trig)} stroke="#f3b44a" stroke-dasharray="6 5" />
+      <text x=${W - R} y=${y(trig) - 6} fill="#f3b44a" font-size="12" text-anchor="end">trigger ${trig.toFixed(0)} pts</text>
+      ${pts.map((p, i) => html`<circle key=${i} cx=${x(i)} cy=${y(Math.abs(p.gap) * 100)} r="4" fill=${p.won ? "#43d3a0" : "#f07468"} fill-opacity="0.8"><title>${`${p.side} ${(Math.abs(p.gap) * 100).toFixed(1)} pts, ${p.won ? "won" : "lost"} ${cents(p.perShare)}/share`}</title></circle>`)}
+      <text x=${L} y=${H - 6} fill="#8494ad" font-size="12">oldest</text><text x=${W - R} y=${H - 6} fill="#8494ad" font-size="12" text-anchor="end">newest</text>
+    </svg>
+    <div className="scroll" style=${{ marginTop: 10 }}><table>
+      <thead><tr><th>Gap when it bet</th><th className="r">Bets</th><th className="r">Won</th><th className="r">Profit per share</th></tr></thead>
+      <tbody>${bands.map((b) => html`<tr key=${b.label}><td>${b.label}</td><td className="r">${b.n}</td><td className="r">${b.n ? pct(b.won / b.n) : "—"}</td>
+        <td className=${"r " + tone(b.ps ?? 0)}>${b.ps == null ? "—" : cents(b.ps)}</td></tr>`)}</tbody></table></div>
   </section>`;
 }
 
@@ -431,6 +463,7 @@ function Board({ env, tabs }) {
     <div className="hero"><${Account} snap=${snap} equity=${equity} /><${Window} snap=${snap} reasonText=${state.reasonText} /></div>
     <${Strip} snap=${snap} stats=${stats} />
     <${Charts} snap=${snap} rows=${rows} equity=${equity} />
+    <${GapAtBet} equity=${equity} theta=${snap.cfg.theta} />
     <div className="two"><${OpenBets} list=${snap.positions} /><${Activity} list=${state.activity} /></div>
     <div className="two"><${Settled} list=${state.trades} start=${snap.cfg.startBalanceUsd} pnl=${snap.results.pnlUsd} /><${LagCheck} l=${snap.lagCheck} /></div>
     <footer>Updated ${hhmmss(snap.atMs)} ${TZ}, your local time. Paper money only, no real orders.</footer>`;

@@ -26,7 +26,10 @@ export function equityCurve(ledger: readonly LedgerRow[], startUsd: number, win 
   return rows.map((r, i) => {
     bal += r.pnlUsd;
     const recent = rows.slice(Math.max(0, i + 1 - win), i + 1);
-    return { t: Math.floor(r.settledAtMs / 1000), balance: bal, rollingPerShare: recent.reduce((s, x) => s + x.pnlPerShare, 0) / recent.length, n: recent.length };
+    return {
+      t: Math.floor(r.settledAtMs / 1000), balance: bal, rollingPerShare: recent.reduce((s, x) => s + x.pnlPerShare, 0) / recent.length, n: recent.length,
+      gap: r.gap ?? null, won: r.side === r.winner, side: r.side, perShare: r.pnlPerShare,
+    };
   });
 }
 
