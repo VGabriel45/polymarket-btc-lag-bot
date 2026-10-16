@@ -234,13 +234,20 @@ export class LagEngine {
 
   /** What a real order would pay in network time: one timed request to the CLOB, once a minute. */
   private async probeOrderRtt(): Promise<void> {
-    const t0 = performance.now();
-    try {
+    // A trading bot keeps its CLOB connection open, so time a request on a warm connection, not the TLS setup.
+    const once = async () => {
+      const t0 = performance.now();
       const res = await fetch("https://clob.polymarket.com/time", { signal: AbortSignal.timeout(5_000) });
       await res.text();
-      if (!res.ok) return;
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return performance.now() - t0;
+    };
+    let ms: number;
+    try {
+      await once();
+      ms = await once();
     } catch { return; }
-    this.rtt.push(performance.now() - t0);
+    this.rtt.push(ms);
     if (this.rtt.length > 30) this.rtt.shift();
   }
 

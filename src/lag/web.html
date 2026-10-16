@@ -65,7 +65,7 @@
 
   <section>
     <h2>Live market — Polymarket UP price vs the bot's UP chance</h2>
-    <div id="livechart" style="height:300px"><div class="empty">Loading chart…</div></div>
+    <div id="livechart" style="height:300px;margin-bottom:28px"><div class="empty">Loading chart…</div></div>
     <div class="muted" style="font-size:12px;margin-top:6px">The bot bets when the two lines are more than the trigger gap apart. The dashed line is the price of the open bet in this window (in UP terms).</div>
   </section>
 
@@ -277,7 +277,7 @@ async function draw() {
     ];
     root.render(React.createElement(Liveline, {
       series, theme: "dark", window: windowSecs, loading: up.length === 0,
-      windows: [{ label: "1m", secs: 60 }, { label: "5m", secs: 300 }, { label: "15m", secs: 900 }],
+      windows: [{ label: "5m", secs: 300 }, { label: "1m", secs: 60 }, { label: "15m", secs: 900 }],
       onWindowChange: (s) => { windowSecs = s; },
       formatValue: (v) => `${v.toFixed(1)}%`, formatTime: local, referenceLine: refLine(),
     }));
