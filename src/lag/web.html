@@ -300,7 +300,7 @@ async function drawLive() {
     const gap = rows.filter((r) => r.up != null && r.fair != null).map((r) => ({ time: r.t, value: Math.abs(r.fair - r.up) * 100 }));
     roots.gap.render(h(Liveline, {
       data: gap, value: last(gap), color: "#f2c94c", theme: "dark", window: win.gap, windows: live, onWindowChange: pick("gap"),
-      loading: gap.length === 0, momentum: false, formatValue: (v) => v.toFixed(1) + " pts", formatTime: clock,
+      loading: gap.length === 0, momentum: false, badge: false, formatValue: (v) => v.toFixed(1) + " pts", formatTime: clock,
       referenceLine: { value: theta * 100, label: "trigger " + (theta * 100).toFixed(0) },
     }));
   } catch { /* next tick retries */ }
@@ -325,7 +325,7 @@ async function drawHistory() {
     }));
     const edge = rows.filter((r) => r.n >= 10).map((r) => ({ time: r.t, value: r.rollingPerShare * 100 }));
     roots.edge.render(h(Liveline, {
-      data: edge, value: last(edge), color: last(edge) >= 0 ? "#3ddc84" : "#ff5d5d", theme: "dark", momentum: false,
+      data: edge, value: last(edge), color: last(edge) >= 0 ? "#3ddc84" : "#ff5d5d", theme: "dark", momentum: false, badge: false,
       window: win.edge, windows: hist, onWindowChange: pick("edge"), loading: edge.length === 0,
       formatValue: (v) => (v >= 0 ? "+" : "") + v.toFixed(1) + "¢", formatTime: dayClock, referenceLine: { value: 0, label: "break-even" },
     }));
