@@ -20,6 +20,8 @@ export type LagConfig = {
    * those bets lose, up to reducedBets of them; a win, or the last allowed reduced bet, returns to stakePct with the
    * loss count starting over. */
   stakeReducedPct: number | null;
+  /** Location tag stamped on new signals and bets (LAG_SITE); empty = untagged. */
+  site?: string;
   lossStreak: number;
   reducedBets: number;
   volScale: number;

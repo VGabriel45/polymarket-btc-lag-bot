@@ -45,6 +45,7 @@ const cfg: LagConfig = {
   stakePct: process.env.LAG_STAKE_PCT ? envNum("LAG_STAKE_PCT", 0, (x) => x > 0 && x <= 1) : null,
   stakeReducedPct: process.env.LAG_STAKE_REDUCED ? envNum("LAG_STAKE_REDUCED", 0, (x) => x > 0 && x <= 1) : null,
   lossStreak: envNum("LAG_LOSS_STREAK", DEFAULT_CONFIG.lossStreak, (x) => Number.isInteger(x) && x >= 1),
+  site: process.env.LAG_SITE || undefined,
   reducedBets: envNum("LAG_REDUCED_BETS", DEFAULT_CONFIG.reducedBets, (x) => Number.isInteger(x) && x >= 1),
   minLeftSec: envNum("LAG_MIN_LEFT", DEFAULT_CONFIG.minLeftSec, (x) => x >= 0 && x < 300),
   maxLeftSec: envNum("LAG_MAX_LEFT", DEFAULT_CONFIG.maxLeftSec, (x) => x > 0 && x <= 300),
@@ -72,7 +73,7 @@ const engine = new LagEngine(cfg, out, {
   log, record: process.env.LAG_RECORD === "1",
   onSnapshot: wantSnapshots ? (snap) => { latest = snap; if (!headless) emit?.({ snap, log: logTail }); } : undefined,
 });
-if (webPort > 0) startWeb(webPort, { snapshot: () => latest, ledger: () => engine.ledger(), signals: () => engine.signals(), outcomes: () => engine.outcomes() }, process.env.LAG_WEB_PASSWORD || null, log, process.env.LAG_NAME || "Lag Bot");
+if (webPort > 0) startWeb(webPort, { snapshot: () => latest, ledger: () => engine.ledger(), signals: () => engine.signals(), outcomes: () => engine.outcomes(), series: () => engine.chartSeries() }, process.env.LAG_WEB_PASSWORD || null, log, process.env.LAG_NAME || "Lag Bot");
 
 let ui: Instance | null = null;
 let stopping = false;

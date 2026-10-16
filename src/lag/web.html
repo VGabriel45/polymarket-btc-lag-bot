@@ -64,6 +64,12 @@
   <div class="cards" id="cards"></div>
 
   <section>
+    <h2>Live market — Polymarket UP price vs the bot's UP chance</h2>
+    <div id="livechart" style="height:300px"><div class="empty">Loading chart…</div></div>
+    <div class="muted" style="font-size:12px;margin-top:6px">The bot bets when the two lines are more than the trigger gap apart. The dashed line is the price of the open bet in this window (in UP terms).</div>
+  </section>
+
+  <section>
     <h2>Balance over time</h2>
     <svg id="chart" viewBox="0 0 1000 160" preserveAspectRatio="none"></svg>
     <div class="row muted mono" style="font-size:12px"><span id="chart-lo"></span><span id="chart-hi"></span></div>
@@ -118,6 +124,7 @@ function card(k, v, s = "", cls = "") {
 }
 
 function render(d) {
+  window.__lagState = d;
   const { snap, stats } = d, r = snap.results, cfg = snap.cfg;
   $("uptime").textContent = `up ${dur(snap.atMs - snap.startedAtMs)}`;
   $("feeds").innerHTML = Object.entries(snap.feeds).map(([k, f]) =>
@@ -236,6 +243,54 @@ async function tick() {
 }
 tick();
 setInterval(tick, 1000);
+</script>
+<script type="module">
+import React from "https://esm.sh/react@18.3.1";
+import { createRoot } from "https://esm.sh/react-dom@18.3.1/client";
+import { Liveline } from "https://esm.sh/liveline@0.0.7?deps=react@18.3.1,react-dom@18.3.1";
+
+const el = document.getElementById("livechart");
+const root = createRoot(el);
+const local = (t) => new Date(t * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+let windowSecs = 300;
+
+function refLine() {
+  const d = window.__lagState;
+  const w = d?.snap?.window;
+  const p = w && d.snap.positions.find((x) => x.slug === w.slug);
+  if (!p) return undefined;
+  const upTerms = p.side === "UP" ? p.avgPrice : 1 - p.avgPrice;
+  return { value: upTerms * 100, label: `bet ${p.side} @ ${(p.avgPrice * 100).toFixed(0)}¢` };
+}
+
+async function draw() {
+  try {
+    const res = await fetch("/api/series", { cache: "no-store" });
+    if (!res.ok) return;
+    const pts = await res.json();
+    const line = (key) => pts.filter((p) => p[key] != null).map((p) => ({ time: p.t, value: p[key] * 100 }));
+    const up = line("up"), fair = line("fair");
+    const last = (a) => (a.length ? a[a.length - 1].value : 0);
+    const series = [
+      { id: "pm", label: "Polymarket UP price", color: "#6fb7ff", data: up, value: last(up) },
+      { id: "bot", label: "Bot's UP chance", color: "#3ddc84", data: fair, value: last(fair) },
+    ];
+    root.render(React.createElement(Liveline, {
+      series, theme: "dark", window: windowSecs, loading: up.length === 0,
+      windows: [{ label: "1m", secs: 60 }, { label: "5m", secs: 300 }, { label: "15m", secs: 900 }],
+      onWindowChange: (s) => { windowSecs = s; },
+      formatValue: (v) => `${v.toFixed(1)}%`, formatTime: local, referenceLine: refLine(),
+    }));
+  } catch { /* next tick retries */ }
+}
+draw();
+setInterval(draw, 1000);
+</script>
+<script>
+setTimeout(() => {
+  const el = document.getElementById("livechart");
+  if (el && el.querySelector(".empty")) el.innerHTML = '<div class="empty">Live chart unavailable (could not load the chart library). The rest of the dashboard still works.</div>';
+}, 15000);
 </script>
 </body>
 </html>

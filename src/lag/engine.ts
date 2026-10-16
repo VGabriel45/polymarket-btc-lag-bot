@@ -34,6 +34,7 @@ const PUBLISH_EVERY_MS = 250;
 const ACTIVITY_KEEP = 50;
 
 const SUMMARY_EVERY_MS = 30 * 60_000;
+const SERIES_KEEP = 900;
 const SAMPLE_EVERY_MS = 100;
 const SUBSCRIBE_AHEAD_MS = 20_000;
 const DROP_AFTER_END_MS = 40_000;
@@ -50,6 +51,7 @@ type Win = {
 };
 
 type SignalRecord = {
+  site?: string;
   id: string;
   slug: string;
   side: Side;
@@ -103,6 +105,8 @@ export class LagEngine {
   private lastTrade: { price: number; eventMs: number; tradeMs: number; rxMs: number } | null = null;
   private lastClobRx = 0;
   private rtt: number[] = [];
+  /** Per-second Polymarket UP mid and fair value for the live chart: the last SERIES_KEEP seconds. */
+  private readonly series: Array<{ t: number; slug: string | null; up: number | null; fair: number | null }> = [];
   /** Gamma winners by slug, for valuing shadow fills; refreshed when windows settle. */
   private winners = new Map<string, Side>();
   private readonly lastWinChance = new Map<string, number>();
@@ -390,6 +394,7 @@ export class LagEngine {
         bookMs: ownState ? nowMs - ownState.rxMs : null,
       },
       shadow: {}, followUpMid: {},
+      ...(this.cfg.site ? { site: this.cfg.site } : {}),
     };
     this.pending.set(id, sig);
     this.counts.signals++;
@@ -408,7 +413,7 @@ export class LagEngine {
         this.counts.filled++;
         this.store.addPosition({
           id, slug: info.slug, side: d.side, tokenId, shares: r.fill.shares, avgPrice: r.fill.avgPrice, costUsd: r.fill.costUsd,
-          feeUsd: r.fill.feeUsd, openedAtMs: r.arrivalMs, signalId: id,
+          feeUsd: r.fill.feeUsd, openedAtMs: r.arrivalMs, signalId: id, ...(this.cfg.site ? { site: this.cfg.site } : {}),
         });
         this.log(`FILL ${id} ${d.side} ${r.fill.shares} @ ${r.fill.avgPrice.toFixed(4)} cost $${r.fill.costUsd.toFixed(2)}${r.fill.partial ? " (partial)" : ""} arrival ask=${r.book.ask}`);
         this.note({
@@ -459,6 +464,13 @@ export class LagEngine {
       sigma: v?.fair?.sigma ?? null, beat: v?.beat?.value ?? null,
     });
     this.log(headlessLine(snap));
+    this.series.push({ t: Math.floor(nowMs / 1000), slug: v?.slug ?? null, up: v?.upMid ?? null, fair: v?.fair?.fair ?? null });
+    if (this.series.length > SERIES_KEEP) this.series.splice(0, this.series.length - SERIES_KEEP);
+  }
+
+  /** Recent per-second chart points, oldest first. */
+  chartSeries(): ReadonlyArray<{ t: number; slug: string | null; up: number | null; fair: number | null }> {
+    return this.series;
   }
 
   private drop(ids: string[]): void {

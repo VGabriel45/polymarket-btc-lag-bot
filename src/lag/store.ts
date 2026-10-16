@@ -21,6 +21,8 @@ export type Position = {
   feeUsd: number;
   openedAtMs: number;
   signalId: string;
+  /** Where the bot ran when it placed this bet (e.g. "SE"), so merged histories stay separable. */
+  site?: string;
 };
 
 export type LedgerRow = Omit<Position, "tokenId"> & {
