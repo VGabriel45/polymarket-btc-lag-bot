@@ -35,6 +35,12 @@ const ACTIVITY_KEEP = 50;
 
 const SUMMARY_EVERY_MS = 30 * 60_000;
 const SERIES_KEEP = 900;
+
+/** One second of the live charts: Polymarket UP mid, fair value, Binance shifted onto Chainlink, Chainlink, the beat. */
+export type ChartPoint = {
+  t: number; slug: string | null; up: number | null; fair: number | null;
+  bn: number | null; cl: number | null; beat: number | null;
+};
 const SAMPLE_EVERY_MS = 100;
 const SUBSCRIBE_AHEAD_MS = 20_000;
 const DROP_AFTER_END_MS = 40_000;
@@ -106,7 +112,7 @@ export class LagEngine {
   private lastClobRx = 0;
   private rtt: number[] = [];
   /** Per-second Polymarket UP mid and fair value for the live chart: the last SERIES_KEEP seconds. */
-  private readonly series: Array<{ t: number; slug: string | null; up: number | null; fair: number | null }> = [];
+  private readonly series: ChartPoint[] = [];
   /** Gamma winners by slug, for valuing shadow fills; refreshed when windows settle. */
   private winners = new Map<string, Side>();
   private readonly lastWinChance = new Map<string, number>();
@@ -471,12 +477,15 @@ export class LagEngine {
       sigma: v?.fair?.sigma ?? null, beat: v?.beat?.value ?? null,
     });
     this.log(headlessLine(snap));
-    this.series.push({ t: Math.floor(nowMs / 1000), slug: v?.slug ?? null, up: v?.upMid ?? null, fair: v?.fair?.fair ?? null });
+    this.series.push({
+      t: Math.floor(nowMs / 1000), slug: v?.slug ?? null, up: v?.upMid ?? null, fair: v?.fair?.fair ?? null,
+      bn: v?.fair?.S ?? null, cl: v?.chainlink ?? null, beat: v?.beat?.value ?? null,
+    });
     if (this.series.length > SERIES_KEEP) this.series.splice(0, this.series.length - SERIES_KEEP);
   }
 
   /** Recent per-second chart points, oldest first. */
-  chartSeries(): ReadonlyArray<{ t: number; slug: string | null; up: number | null; fair: number | null }> {
+  chartSeries(): readonly ChartPoint[] {
     return this.series;
   }
 

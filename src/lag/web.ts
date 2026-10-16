@@ -17,6 +17,17 @@ export type WebSource = {
   series: () => unknown;
 };
 
+/** Balance after each settled bet and the rolling mean profit per share over the last `win` bets, by settle time. */
+export function equityCurve(ledger: readonly LedgerRow[], startUsd: number, win = 50) {
+  const rows = [...ledger].sort((a, b) => a.settledAtMs - b.settledAtMs);
+  let bal = startUsd;
+  return rows.map((r, i) => {
+    bal += r.pnlUsd;
+    const recent = rows.slice(Math.max(0, i + 1 - win), i + 1);
+    return { t: Math.floor(r.settledAtMs / 1000), balance: bal, rollingPerShare: recent.reduce((s, x) => s + x.pnlPerShare, 0) / recent.length, n: recent.length };
+  });
+}
+
 export function webState(snap: LagSnapshot, ledger: readonly LedgerRow[]) {
   return {
     snap,
@@ -49,6 +60,11 @@ export function startWeb(port: number, src: WebSource, password: string | null, 
       const snap = src.snapshot();
       if (!snap) { res.writeHead(503, { "content-type": "application/json" }).end('{"starting":true}'); return; }
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(webState(snap, src.ledger())));
+      return;
+    }
+    if (path === "/api/equity") {
+      const snap = src.snapshot();
+      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(equityCurve(src.ledger(), snap?.cfg.startBalanceUsd ?? 10_000)));
       return;
     }
     if (path === "/api/series") {

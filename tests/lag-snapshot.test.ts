@@ -153,3 +153,14 @@ test("lagCheckOf: every delay row is measured on the same signals; the long-run 
   assert.ok(l.fills.every((f) => f.priced === 1 && f.resolved === 1));
   near(l.fills[0]!.pnlPerShare, 0.5);
 });
+
+test("equityCurve: balance after each settled bet in settle order, rolling mean profit per share over the window", async () => {
+  const { equityCurve } = await import("../src/lag/web.js");
+  const row = (t: number, pnlUsd: number, pnlPerShare: number) => ({
+    id: `w#${t}`, slug: "w", side: "UP" as const, shares: 1, avgPrice: 0.5, costUsd: 1, feeUsd: 0, openedAtMs: t, signalId: `w#${t}`,
+    winner: "UP" as const, payoutUsd: 0, pnlUsd, pnlPerShare, settledAtMs: t * 1000,
+  });
+  const c = equityCurve([row(3, -50, -0.4), row(1, 100, 0.6), row(2, 20, 0.2)], 1000, 2);
+  assert.deepEqual(c.map((p) => [p.t, p.balance, p.n]), [[1, 1100, 1], [2, 1120, 2], [3, 1070, 2]]);
+  near(c[2]!.rollingPerShare, (0.2 - 0.4) / 2);
+});

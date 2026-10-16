@@ -25,6 +25,10 @@
   .card .k { color: var(--dim); font-size: 12px; }
   .card .v { font: 600 20px/1.3 var(--mono); margin-top: 2px; }
   .card .s { color: var(--dim); font-size: 12px; font-family: var(--mono); }
+  .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 14px; }
+  @media (max-width: 860px) { .grid2 { grid-template-columns: minmax(0, 1fr); } }
+  .lv { margin-bottom: 26px; }
+  .cap { font-size: 12px; }
   .grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 14px; }
   @media (max-width: 860px) { .grid { grid-template-columns: minmax(0, 1fr); } }
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-bottom: 14px; min-width: 0; }
@@ -64,16 +68,32 @@
   <div class="cards" id="cards"></div>
 
   <section>
-    <h2>Live market — Polymarket UP price vs the bot's UP chance</h2>
-    <div id="livechart" style="height:300px;margin-bottom:28px"><div class="empty">Loading chart…</div></div>
-    <div class="muted" style="font-size:12px;margin-top:6px">The bot bets when the two lines are more than the trigger gap apart. The dashed line is the price of the open bet in this window (in UP terms).</div>
+    <h2>Account balance</h2>
+    <div id="chart-account" class="lv" style="height:260px"><div class="empty">Loading chart…</div></div>
   </section>
 
-  <section>
-    <h2>Balance over time</h2>
-    <svg id="chart" viewBox="0 0 1000 160" preserveAspectRatio="none"></svg>
-    <div class="row muted mono" style="font-size:12px"><span id="chart-lo"></span><span id="chart-hi"></span></div>
-  </section>
+  <div class="grid2">
+    <section>
+      <h2>Bitcoin vs the price to beat</h2>
+      <div id="chart-btc" class="lv" style="height:240px"><div class="empty">Loading chart…</div></div>
+      <div class="muted cap">Binance (lined up with Chainlink) moves first; Chainlink settles the window. Dashed: the price to beat.</div>
+    </section>
+    <section>
+      <h2>Odds: Polymarket vs the bot</h2>
+      <div id="chart-odds" class="lv" style="height:240px"><div class="empty">Loading chart…</div></div>
+      <div class="muted cap">UP chance in %. Dashed: the open bet's price in UP terms.</div>
+    </section>
+    <section>
+      <h2>Gap vs the trigger</h2>
+      <div id="chart-gap" class="lv" style="height:200px"><div class="empty">Loading chart…</div></div>
+      <div class="muted cap">Distance between the two odds lines, in points. Dashed: the trigger; the bot bets above it.</div>
+    </section>
+    <section>
+      <h2>Is the edge holding?</h2>
+      <div id="chart-edge" class="lv" style="height:200px"><div class="empty">Loading chart…</div></div>
+      <div class="muted cap">Average profit per share over the last 50 settled bets. Above 0 = winning on average.</div>
+    </section>
+  </div>
 
   <div class="grid">
     <div>
@@ -150,7 +170,6 @@ function render(d) {
     card("Bet size", stake, `${rule}trigger gap ±${cfg.theta.toFixed(2)} · bets ${cfg.maxLeftSec}–${cfg.minLeftSec}s before close`),
   ].join("");
 
-  chart(r.equity.map((x) => cfg.startBalanceUsd + x), cfg.startBalanceUsd);
   windowPanel(snap, d.reasonText);
   positions(snap.positions);
   trades(d.trades, cfg.startBalanceUsd, r.pnlUsd);
@@ -159,20 +178,6 @@ function render(d) {
     : `<div class="empty">Nothing yet.</div>`;
   lag(snap.lagCheck);
   $("footer").textContent = `Updated ${hhmmss(snap.atMs)} ${TZ} (your local time) · updates every second · paper money only, no real orders`;
-}
-
-function chart(points, start) {
-  const svg = $("chart"), all = [start, ...points];
-  if (all.length < 2) { svg.innerHTML = `<text x="500" y="85" fill="#7d8f86" font-size="14" text-anchor="middle">No settled bets yet</text>`; $("chart-lo").textContent = ""; $("chart-hi").textContent = ""; return; }
-  const lo = Math.min(...all), hi = Math.max(...all), span = hi - lo || 1;
-  const x = (i) => (i / (all.length - 1)) * 1000, y = (v) => 150 - ((v - lo) / span) * 140;
-  const path = all.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(" ");
-  const last = all[all.length - 1], col = last >= start ? "#3ddc84" : "#ff5d5d";
-  svg.innerHTML = `<line x1="0" x2="1000" y1="${y(start)}" y2="${y(start)}" stroke="#24302b" stroke-dasharray="6 6"/>`
-    + `<path d="${path} L1000,160 L0,160 Z" fill="${col}" opacity=".08"/>`
-    + `<path d="${path}" fill="none" stroke="${col}" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
-  $("chart-lo").textContent = `low ${usd(lo)}`;
-  $("chart-hi").textContent = `high ${usd(hi)} · now ${usd(last)}`;
 }
 
 function windowPanel(snap, reasonText) {
@@ -249,47 +254,91 @@ import React from "https://esm.sh/react@18.3.1";
 import { createRoot } from "https://esm.sh/react-dom@18.3.1/client";
 import { Liveline } from "https://esm.sh/liveline@0.0.7?deps=react@18.3.1,react-dom@18.3.1";
 
-const el = document.getElementById("livechart");
-const root = createRoot(el);
-const local = (t) => new Date(t * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-let windowSecs = 300;
+const h = React.createElement;
+const roots = Object.fromEntries(["account", "btc", "odds", "gap", "edge"].map((k) => [k, createRoot(document.getElementById("chart-" + k))]));
+const clock = (t) => new Date(t * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const dayClock = (t) => new Date(t * 1000).toLocaleString("en-GB", { weekday: "short", hour: "2-digit", minute: "2-digit" });
+const money = (v) => "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const live = [{ label: "5m", secs: 300 }, { label: "1m", secs: 60 }, { label: "15m", secs: 900 }];
+const win = { btc: 300, odds: 300, gap: 300, account: 0, edge: 0 };
+const pick = (k) => (s) => { win[k] = s; };
+const pts = (rows, key, scale = 1) => rows.filter((p) => p[key] != null).map((p) => ({ time: p.t, value: p[key] * scale }));
+const last = (a) => (a.length ? a[a.length - 1].value : 0);
 
-function refLine() {
-  const d = window.__lagState;
-  const w = d?.snap?.window;
-  const p = w && d.snap.positions.find((x) => x.slug === w.slug);
-  if (!p) return undefined;
-  const upTerms = p.side === "UP" ? p.avgPrice : 1 - p.avgPrice;
-  return { value: upTerms * 100, label: `bet ${p.side} @ ${(p.avgPrice * 100).toFixed(0)}¢` };
+function openBet() {
+  const d = window.__lagState, w = d?.snap?.window;
+  return w && d.snap.positions.find((x) => x.slug === w.slug);
 }
 
-async function draw() {
+async function drawLive() {
   try {
     const res = await fetch("/api/series", { cache: "no-store" });
     if (!res.ok) return;
-    const pts = await res.json();
-    const line = (key) => pts.filter((p) => p[key] != null).map((p) => ({ time: p.t, value: p[key] * 100 }));
-    const up = line("up"), fair = line("fair");
-    const last = (a) => (a.length ? a[a.length - 1].value : 0);
-    const series = [
-      { id: "pm", label: "Polymarket UP price", color: "#6fb7ff", data: up, value: last(up) },
-      { id: "bot", label: "Bot's UP chance", color: "#3ddc84", data: fair, value: last(fair) },
-    ];
-    root.render(React.createElement(Liveline, {
-      series, theme: "dark", window: windowSecs, loading: up.length === 0,
-      windows: [{ label: "5m", secs: 300 }, { label: "1m", secs: 60 }, { label: "15m", secs: 900 }],
-      onWindowChange: (s) => { windowSecs = s; },
-      formatValue: (v) => `${v.toFixed(1)}%`, formatTime: local, referenceLine: refLine(),
+    const rows = await res.json();
+    const theta = window.__lagState?.snap?.cfg?.theta ?? 0.1;
+    const bn = pts(rows, "bn"), cl = pts(rows, "cl"), up = pts(rows, "up", 100), fair = pts(rows, "fair", 100);
+    const beatRow = [...rows].reverse().find((p) => p.beat != null);
+    roots.btc.render(h(Liveline, {
+      series: [
+        { id: "bn", label: "Binance (adj.)", color: "#f2c94c", data: bn, value: last(bn) },
+        { id: "cl", label: "Chainlink", color: "#a78bfa", data: cl, value: last(cl) },
+      ],
+      theme: "dark", window: win.btc, windows: live, onWindowChange: pick("btc"), loading: cl.length === 0,
+      formatValue: (v) => money(v), formatTime: clock,
+      referenceLine: beatRow ? { value: beatRow.beat, label: "to beat " + money(beatRow.beat) } : undefined,
+    }));
+    const p = openBet();
+    roots.odds.render(h(Liveline, {
+      series: [
+        { id: "pm", label: "Polymarket UP", color: "#6fb7ff", data: up, value: last(up) },
+        { id: "bot", label: "Bot's UP chance", color: "#3ddc84", data: fair, value: last(fair) },
+      ],
+      theme: "dark", window: win.odds, windows: live, onWindowChange: pick("odds"), loading: up.length === 0,
+      formatValue: (v) => v.toFixed(1) + "%", formatTime: clock,
+      referenceLine: p ? { value: (p.side === "UP" ? p.avgPrice : 1 - p.avgPrice) * 100, label: `bet ${p.side} @ ${(p.avgPrice * 100).toFixed(0)}¢` } : undefined,
+    }));
+    const gap = rows.filter((r) => r.up != null && r.fair != null).map((r) => ({ time: r.t, value: Math.abs(r.fair - r.up) * 100 }));
+    roots.gap.render(h(Liveline, {
+      data: gap, value: last(gap), color: "#f2c94c", theme: "dark", window: win.gap, windows: live, onWindowChange: pick("gap"),
+      loading: gap.length === 0, momentum: false, formatValue: (v) => v.toFixed(1) + " pts", formatTime: clock,
+      referenceLine: { value: theta * 100, label: "trigger " + (theta * 100).toFixed(0) },
     }));
   } catch { /* next tick retries */ }
 }
-draw();
-setInterval(draw, 1000);
+
+async function drawHistory() {
+  try {
+    const res = await fetch("/api/equity", { cache: "no-store" });
+    if (!res.ok) return;
+    const rows = await res.json();
+    if (!rows.length) return;
+    const span = rows[rows.length - 1].t - rows[0].t + 600;
+    const hist = [{ label: "6h", secs: 6 * 3600 }, { label: "24h", secs: 86400 }, { label: "All", secs: span }];
+    if (!win.account) win.account = span;
+    if (!win.edge) win.edge = span;
+    const bal = rows.map((r) => ({ time: r.t, value: r.balance }));
+    const start = window.__lagState?.snap?.cfg?.startBalanceUsd ?? 10000;
+    roots.account.render(h(Liveline, {
+      data: bal, value: last(bal), color: last(bal) >= start ? "#3ddc84" : "#ff5d5d", theme: "dark", showValue: true, valueMomentumColor: true,
+      window: win.account, windows: hist, onWindowChange: pick("account"), formatValue: money, formatTime: dayClock,
+      referenceLine: { value: start, label: "start " + money(start) },
+    }));
+    const edge = rows.filter((r) => r.n >= 10).map((r) => ({ time: r.t, value: r.rollingPerShare * 100 }));
+    roots.edge.render(h(Liveline, {
+      data: edge, value: last(edge), color: last(edge) >= 0 ? "#3ddc84" : "#ff5d5d", theme: "dark", momentum: false,
+      window: win.edge, windows: hist, onWindowChange: pick("edge"), loading: edge.length === 0,
+      formatValue: (v) => (v >= 0 ? "+" : "") + v.toFixed(1) + "¢", formatTime: dayClock, referenceLine: { value: 0, label: "break-even" },
+    }));
+  } catch { /* next tick retries */ }
+}
+drawLive(); drawHistory();
+setInterval(drawLive, 1000);
+setInterval(drawHistory, 15000);
 </script>
 <script>
 setTimeout(() => {
-  const el = document.getElementById("livechart");
-  if (el && el.querySelector(".empty")) el.innerHTML = '<div class="empty">Live chart unavailable (could not load the chart library). The rest of the dashboard still works.</div>';
+  for (const el of document.querySelectorAll(".lv"))
+    if (el.querySelector(".empty")) el.innerHTML = '<div class="empty">Chart unavailable (could not load the chart library). The rest of the dashboard still works.</div>';
 }, 15000);
 </script>
 </body>
