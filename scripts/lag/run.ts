@@ -20,7 +20,6 @@ import { resolve } from "node:path";
 import React from "react";
 import { render, type Instance } from "ink";
 import { LagEngine } from "../../src/lag/engine.js";
-import type { LagSnapshot } from "../../src/lag/snapshot.js";
 import { startWeb } from "../../src/lag/web.js";
 import { DEFAULT_CONFIG, type LagConfig } from "../../src/lag/signal.js";
 import { LagApp, type LagFrame } from "../../src/tui/LagApp.js";
@@ -76,16 +75,16 @@ const log = headless
 log(`lag paper: out=${out} ${JSON.stringify(cfg)}${durationSec ? ` duration=${durationSec}s` : ""}`);
 for (const v of variants) log(`strategy ${v.key}: theta=${v.cfg.theta} out=${v.outDir}`);
 const webPort = Number(process.env.LAG_WEB_PORT || process.env.PORT || 0);
-let latest: LagSnapshot | null = null;
-const wantSnapshots = !headless || webPort > 0;
+// Only the terminal view wants a snapshot pushed 4x a second; the web view builds one per request.
+let started = false;
 const engine = new LagEngine(cfg, out, {
   log, record: process.env.LAG_RECORD === "1", variants,
-  onSnapshot: wantSnapshots ? (snap) => { latest = snap; if (!headless) emit?.({ snap, log: logTail }); } : undefined,
+  onSnapshot: headless ? undefined : (snap) => emit?.({ snap, log: logTail }),
 });
 const pts = (theta: number) => `Gap ${Math.round(theta * 100)}`;
 if (webPort > 0) startWeb(webPort, engine.strategies().map(({ key, cfg: c }) => ({
   key, name: pts(c.theta),
-  snapshot: () => (latest ? engine.snapshot(undefined, key) : null),
+  snapshot: () => (started ? engine.snapshot(undefined, key) : null),
   ledger: () => engine.ledger(key), signals: () => engine.signals(key), outcomes: () => engine.outcomes(key), series: () => engine.chartSeries(),
 })), process.env.LAG_WEB_PASSWORD || null, log, process.env.LAG_NAME || "Lag Bot");
 
@@ -108,3 +107,4 @@ if (!headless) {
   void ui.waitUntilExit().then(() => shutdown("quit"));
 }
 await engine.start();
+started = true;
