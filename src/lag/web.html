@@ -377,7 +377,7 @@ function Settled({ list, start, pnl }) {
 const GAP_RANGES = [{ label: "1h", secs: 3600 }, { label: "6h", secs: 6 * 3600 }, { label: "24h", secs: 86400 }, { label: "All", secs: 0 }];
 
 function GapAtBet({ equity, theta }) {
-  const [range, setRange] = useState(6 * 3600);
+  const [range, setRange] = useState(86400);
   const all = (equity ?? []).filter((e) => e.gap != null).map((e) => ({ ...e, t: e.placedT ?? e.t })).sort((a, b) => a.t - b.t);
   const nowSec = Date.now() / 1000;
   const from = range ? nowSec - range : (all[0]?.t ?? nowSec) - 60;
