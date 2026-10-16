@@ -27,7 +27,7 @@
   .card .s { color: var(--dim); font-size: 12px; font-family: var(--mono); }
   .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 14px; }
   @media (max-width: 860px) { .grid2 { grid-template-columns: minmax(0, 1fr); } }
-  .lv { margin-bottom: 26px; }
+  .lv { margin-bottom: 52px; }
   .cap { font-size: 12px; }
   .grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 14px; }
   @media (max-width: 860px) { .grid { grid-template-columns: minmax(0, 1fr); } }
@@ -319,7 +319,7 @@ async function drawHistory() {
     const bal = rows.map((r) => ({ time: r.t, value: r.balance }));
     const start = window.__lagState?.snap?.cfg?.startBalanceUsd ?? 10000;
     roots.account.render(h(Liveline, {
-      data: bal, value: last(bal), color: last(bal) >= start ? "#3ddc84" : "#ff5d5d", theme: "dark", showValue: true, valueMomentumColor: true,
+      data: bal, value: last(bal), color: last(bal) >= start ? "#3ddc84" : "#ff5d5d", theme: "dark", showValue: true, momentum: false, badge: false,
       window: win.account, windows: hist, onWindowChange: pick("account"), formatValue: money, formatTime: dayClock,
       referenceLine: { value: start, label: "start " + money(start) },
     }));
