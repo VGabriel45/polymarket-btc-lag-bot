@@ -100,7 +100,7 @@ export function startWeb(port: number, sources: readonly WebSource[], password: 
       return;
     }
     if (path === "/" || path === "/index.html") {
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(page);
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" }).end(page);
       return;
     }
     res.writeHead(404).end("not found");
