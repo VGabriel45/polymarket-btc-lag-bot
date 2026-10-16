@@ -4,128 +4,125 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>__BOT_NAME__</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=Instrument+Serif&display=swap" rel="stylesheet">
 <style>
   :root {
-    --bg: #0d1110; --panel: #141a18; --line: #24302b; --text: #d7e3dc; --dim: #7d8f86;
-    --good: #3ddc84; --bad: #ff5d5d; --warn: #f2c94c; --info: #6fb7ff;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --ink: #0e1522; --deck: #151e2e; --deck-2: #1a2538; --rule: #24324a; --paper: #e7edf6; --fog: #8494ad;
+    --up: #43d3a0; --down: #f07468; --amber: #f3b44a; --pm: #62a8ff; --cl: #a493ff;
+    --sans: "Instrument Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --serif: "Instrument Serif", Georgia, serif;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-  main { max-width: 1180px; margin: 0 auto; padding: 16px; }
-  header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; margin-bottom: 14px; }
-  h1 { font-size: 18px; margin: 0; letter-spacing: .02em; }
-  .tag { background: var(--warn); color: #241c00; font-weight: 600; font-size: 11px; padding: 2px 8px; border-radius: 4px; }
-  .feeds { display: flex; gap: 14px; flex-wrap: wrap; color: var(--dim); font-size: 13px; }
-  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; vertical-align: 1px; }
-  .muted { color: var(--dim); }
-  .banner { display: none; background: #3a1414; border: 1px solid var(--bad); color: #ffd0d0; padding: 8px 12px; border-radius: 8px; margin-bottom: 12px; }
-  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 14px; }
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
-  .card .k { color: var(--dim); font-size: 12px; }
-  .card .v { font: 600 20px/1.3 var(--mono); margin-top: 2px; }
-  .card .s { color: var(--dim); font-size: 12px; font-family: var(--mono); }
-  .grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 14px; }
-  @media (max-width: 860px) { .grid2 { grid-template-columns: minmax(0, 1fr); } }
-  .lv { margin-bottom: 52px; }
-  .cap { font-size: 12px; }
-  .grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 14px; }
-  @media (max-width: 860px) { .grid { grid-template-columns: minmax(0, 1fr); } }
-  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-bottom: 14px; min-width: 0; }
-  section h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 0 0 10px; font-weight: 600; }
-  .row { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; flex-wrap: wrap; }
-  .mono { font-family: var(--mono); }
-  .good { color: var(--good); } .bad { color: var(--bad); } .warn { color: var(--warn); } .info { color: var(--info); }
-  .bar { height: 8px; background: #0b0f0e; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
-  .bar > div { height: 100%; background: var(--good); }
-  .meter { position: relative; height: 26px; margin: 10px 0 4px; }
-  .meter .track { position: absolute; top: 12px; left: 0; right: 0; height: 2px; background: var(--line); }
-  .meter .thr { position: absolute; top: 4px; width: 2px; height: 18px; background: var(--warn); }
-  .meter .pin { position: absolute; top: 6px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; background: var(--info); border: 2px solid var(--bg); }
-  .meter-labels { display: flex; justify-content: space-between; color: var(--dim); font-size: 12px; }
-  .status { margin-top: 10px; padding: 8px 10px; border-left: 3px solid var(--warn); background: #1b1f17; border-radius: 0; }
-  .table-wrap { overflow-x: auto; }
-  table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 13px; }
-  th { text-align: left; color: var(--dim); font-weight: 500; padding: 4px 8px 6px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
-  td { padding: 5px 8px 5px 0; border-bottom: 1px solid #1b2420; white-space: nowrap; }
+  html { background: var(--ink); }
+  body { margin: 0; background: radial-gradient(1200px 500px at 15% -10%, #18233a 0%, transparent 60%), var(--ink); color: var(--paper);
+    font: 15px/1.5 var(--sans); font-variant-numeric: tabular-nums; min-height: 100vh; }
+  main { max-width: 1240px; margin: 0 auto; padding: 20px 16px 32px; }
+  :focus-visible { outline: 2px solid var(--pm); outline-offset: 2px; border-radius: 6px; }
+
+  .top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-bottom: 18px; }
+  .brand { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; margin-right: auto; }
+  .brand h1 { font: 400 28px/1 var(--serif); margin: 0; letter-spacing: -.01em; }
+  .paper { font-size: 12px; font-weight: 600; color: var(--amber); border: 1px solid #5b4720; background: #2a2214; padding: 2px 9px; border-radius: 999px; white-space: nowrap; }
+  .uptime { color: var(--fog); font-size: 13px; }
+  .pills { display: flex; flex-wrap: wrap; gap: 6px; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--fog); background: var(--deck); border: 1px solid var(--rule); padding: 4px 10px; border-radius: 999px; white-space: nowrap; }
+  .pill b { color: var(--paper); font-weight: 500; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+  .banner { background: #3a1a1d; border: 1px solid var(--down); color: #ffd6d2; padding: 10px 14px; border-radius: 12px; margin-bottom: 14px; }
+
+  .panel { background: var(--deck); border: 1px solid var(--rule); border-radius: 14px; padding: 16px 18px; min-width: 0; }
+  .panel h2 { font: 500 15px/1.3 var(--sans); color: var(--paper); margin: 0 0 2px; }
+  .panel .sub { color: var(--fog); font-size: 13px; margin: 0 0 12px; }
+  .good { color: var(--up); } .bad { color: var(--down); } .warn { color: var(--amber); } .dim { color: var(--fog); }
+  .empty { color: var(--fog); padding: 8px 0; font-size: 14px; }
+
+  .hero { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); gap: 14px; margin-bottom: 14px; }
+  @media (max-width: 900px) { .hero { grid-template-columns: minmax(0, 1fr); } }
+  .account { border-radius: 20px; padding: 20px 22px 8px; background: linear-gradient(180deg, var(--deck-2), var(--deck)); }
+  .account .label { color: var(--fog); font-size: 14px; }
+  .balance { font: 400 clamp(46px, 7.4vw, 82px)/1 var(--serif); letter-spacing: -.02em; margin: 4px 0 8px; display: block; }
+  .account-line { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 14px; color: var(--fog); margin-bottom: 6px; }
+  .account-line .big { font-size: 17px; font-weight: 500; }
+
+  .win { border-radius: 20px; display: flex; flex-direction: column; gap: 14px; }
+  .win-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .ring { position: relative; width: 74px; height: 74px; flex: none; }
+  .ring svg { width: 74px; height: 74px; transform: rotate(-90deg); }
+  .ring .t { position: absolute; inset: 0; display: grid; place-items: center; font-size: 17px; font-weight: 600; }
+  .btc { font: 400 34px/1.1 var(--serif); }
+  .kv { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; }
+  .kv span:first-child { color: var(--fog); }
+  .odds { display: grid; gap: 8px; }
+  .odd { display: grid; grid-template-columns: 118px minmax(0, 1fr) 48px; align-items: center; gap: 10px; font-size: 14px; }
+  .odd .name { color: var(--fog); }
+  .odd .track { height: 8px; border-radius: 999px; background: #0f1828; overflow: hidden; }
+  .odd .fill { height: 100%; border-radius: 999px; transition: width .6s ease; }
+  .odd .num { text-align: right; font-weight: 500; }
+  .meter { position: relative; height: 34px; }
+  .meter .line { position: absolute; top: 16px; left: 0; right: 0; height: 2px; background: var(--rule); border-radius: 2px; }
+  .meter .zone { position: absolute; top: 12px; height: 10px; background: rgba(243, 180, 74, .12); }
+  .meter .thr { position: absolute; top: 8px; width: 2px; height: 18px; background: var(--amber); border-radius: 2px; }
+  .meter .pin { position: absolute; top: 9px; width: 16px; height: 16px; margin-left: -8px; border-radius: 50%; border: 3px solid var(--deck); transition: left .6s ease, background .3s; }
+  .meter-legend { display: flex; justify-content: space-between; color: var(--fog); font-size: 12px; margin-top: -2px; }
+  .status { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; padding: 10px 12px; border-radius: 10px; background: #111a29; border: 1px solid var(--rule); }
+  .status .dot { margin-top: 7px; }
+  .bet-now { font-size: 14px; padding: 10px 12px; border-radius: 10px; border: 1px solid; }
+
+  .strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); background: var(--deck); border: 1px solid var(--rule); border-radius: 14px; margin-bottom: 14px; }
+  .strip > div { padding: 12px 16px; border-left: 1px solid var(--rule); min-width: 0; }
+  .strip > div:first-child { border-left: 0; }
+  .strip .k { color: var(--fog); font-size: 13px; }
+  .strip .v { font-size: 22px; font-weight: 500; line-height: 1.35; display: block; }
+  .strip .s { color: var(--fog); font-size: 12.5px; }
+  @media (max-width: 900px) {
+    .strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .strip > div { border-left: 0; border-top: 1px solid var(--rule); }
+    .strip > div:nth-child(-n+2) { border-top: 0; }
+    .strip > div:nth-child(even) { border-left: 1px solid var(--rule); }
+  }
+
+  .charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 14px; }
+  .two { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 14px; margin-bottom: 14px; align-items: start; }
+  @media (max-width: 900px) { .charts, .two { grid-template-columns: minmax(0, 1fr); } }
+  .chart { margin-bottom: 30px; }
+
+  .scroll { overflow-x: auto; }
+  .tall { max-height: 420px; overflow-y: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th { text-align: left; color: var(--fog); font-weight: 400; font-size: 13px; padding: 0 10px 8px 0; border-bottom: 1px solid var(--rule); white-space: nowrap; position: sticky; top: 0; background: var(--deck); }
+  td { padding: 8px 10px 8px 0; border-bottom: 1px solid #1c283d; white-space: nowrap; }
+  tr:last-child td { border-bottom: 0; }
   td.r, th.r { text-align: right; }
-  .feed-list { font-family: var(--mono); font-size: 13px; max-height: 320px; overflow-y: auto; }
-  .feed-list div { padding: 3px 0; border-bottom: 1px solid #1b2420; }
-  svg { display: block; width: 100%; height: 160px; }
-  .empty { color: var(--dim); padding: 6px 0; }
-  footer { color: var(--dim); font-size: 12px; text-align: center; padding: 8px 0 20px; }
+  .side { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px; }
+  .side.UP { color: var(--up); background: rgba(67, 211, 160, .12); }
+  .side.DOWN { color: var(--down); background: rgba(240, 116, 104, .12); }
+  .verdict { font-size: 12px; margin-left: 6px; }
+
+  .feed { max-height: 420px; overflow-y: auto; font-size: 14px; }
+  .feed div { display: grid; grid-template-columns: 62px 70px minmax(0, 1fr); gap: 8px; padding: 6px 0; border-bottom: 1px solid #1c283d; }
+  .feed div:last-child { border-bottom: 0; }
+  .feed time { color: var(--fog); font-size: 13px; }
+
+  .lagmoves { display: flex; gap: 8px; flex-wrap: wrap; margin: 6px 0 14px; }
+  .lagmoves span { background: #111a29; border: 1px solid var(--rule); border-radius: 10px; padding: 6px 10px; font-size: 14px; }
+  .note { color: var(--fog); font-size: 13px; margin: 10px 0 0; }
+  footer { color: var(--fog); font-size: 13px; text-align: center; padding: 6px 0 0; }
+  @media (prefers-reduced-motion: reduce) { .odd .fill, .meter .pin { transition: none; } }
 </style>
 </head>
 <body>
-<main>
-  <header>
-    <h1>__BOT_NAME__</h1><span class="tag">PAPER MODE</span>
-    <span class="muted" id="uptime"></span>
-    <div class="feeds" id="feeds"></div>
-  </header>
-  <div class="banner" id="banner"></div>
+<main id="app"><div class="empty">Loading the dashboard…</div></main>
+<script type="module">
+import React, { useEffect, useState } from "https://esm.sh/react@18.3.1";
+import { createRoot } from "https://esm.sh/react-dom@18.3.1/client";
+import htm from "https://esm.sh/htm@3.1.1";
 
-  <div class="cards" id="cards"></div>
+const html = htm.bind(React.createElement);
+const PLAIN = ({ children, className, style }) => html`<span className=${className} style=${style}>${children}</span>`;
+let Liveline = null, Morph = PLAIN;
 
-  <section>
-    <h2>Account balance</h2>
-    <div id="chart-account" class="lv" style="height:260px"><div class="empty">Loading chart…</div></div>
-  </section>
-
-  <div class="grid2">
-    <section>
-      <h2>Bitcoin vs the price to beat</h2>
-      <div id="chart-btc" class="lv" style="height:240px"><div class="empty">Loading chart…</div></div>
-      <div class="muted cap">Binance (lined up with Chainlink) moves first; Chainlink settles the window. Dashed: the price to beat.</div>
-    </section>
-    <section>
-      <h2>Odds: Polymarket vs the bot</h2>
-      <div id="chart-odds" class="lv" style="height:240px"><div class="empty">Loading chart…</div></div>
-      <div class="muted cap">UP chance in %. Dashed: the open bet's price in UP terms.</div>
-    </section>
-    <section>
-      <h2>Gap vs the trigger</h2>
-      <div id="chart-gap" class="lv" style="height:200px"><div class="empty">Loading chart…</div></div>
-      <div class="muted cap">Distance between the two odds lines, in points. Dashed: the trigger; the bot bets above it.</div>
-    </section>
-    <section>
-      <h2>Is the edge holding?</h2>
-      <div id="chart-edge" class="lv" style="height:200px"><div class="empty">Loading chart…</div></div>
-      <div class="muted cap">Average profit per share over the last 50 settled bets. Above 0 = winning on average.</div>
-    </section>
-  </div>
-
-  <div class="grid">
-    <div>
-      <section>
-        <h2>This window</h2>
-        <div id="window"><div class="empty">Waiting for data…</div></div>
-      </section>
-      <section>
-        <h2>Open bets</h2>
-        <div class="table-wrap" id="positions"></div>
-      </section>
-      <section>
-        <h2>Settled bets</h2>
-        <div class="table-wrap" id="trades"></div>
-      </section>
-    </div>
-    <div>
-      <section>
-        <h2>Activity</h2>
-        <div class="feed-list" id="activity"></div>
-      </section>
-      <section>
-        <h2>Lag check — is the edge real?</h2>
-        <div id="lag"></div>
-      </section>
-    </div>
-  </div>
-  <footer id="footer">Updates every second · paper money only, no real orders</footer>
-</main>
-<script>
-const $ = (id) => document.getElementById(id);
-const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const usd = (v, d = 2) => (v < 0 ? "-$" : "$") + Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 const sUsd = (v) => (v > 0 ? "+" : "") + usd(v);
 const pct = (v, d = 0) => (v * 100).toFixed(d) + "%";
@@ -134,209 +131,288 @@ const hhmm = (ms) => new Date(ms).toLocaleTimeString("en-GB", { hour: "2-digit",
 const hhmmss = (ms) => new Date(ms).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const TZ = new Intl.DateTimeFormat("en-GB", { timeZoneName: "short" }).formatToParts(new Date()).find((p) => p.type === "timeZoneName")?.value || "local";
 const winLabel = (slug) => hhmm(Number(String(slug).split("#")[0].split("-").pop()) * 1000);
-const age = (ms) => (ms == null ? "—" : ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`);
+const age = (ms) => (ms == null ? "no data" : ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`);
 const dur = (ms) => { const m = Math.floor(ms / 60000); return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`; };
+const cents = (v) => (v >= 0 ? "+" : "") + (v * 100).toFixed(1) + "¢";
 const FEED = { binance: "Binance", chainlink: "Chainlink", book: "Polymarket" };
-const DOT = { ok: "var(--good)", stale: "var(--warn)", down: "var(--bad)" };
+const DOT = { ok: "var(--up)", stale: "var(--amber)", down: "var(--down)" };
+const TONE = { good: "good", bad: "bad", info: "", quiet: "dim" };
+const M = (text, cls) => html`<${Morph} numbers=${true} respectReducedMotion=${true} duration=${450} className=${cls}>${text}</${Morph}>`;
 
-function card(k, v, s = "", cls = "") {
-  return `<div class="card"><div class="k">${esc(k)}</div><div class="v ${cls}">${v}</div><div class="s">${s}</div></div>`;
+function usePoll(url, ms) {
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    const go = async () => {
+      try {
+        const res = await fetch(url, { cache: "no-store" });
+        if (!alive) return;
+        if (res.ok) { setData(await res.json()); setErr(null); }
+        else setErr(res.status === 503 ? "The bot is starting…" : `The server answered ${res.status}.`);
+      } catch { if (alive) setErr("Connection lost. Retrying every second."); }
+    };
+    go();
+    const id = setInterval(go, ms);
+    return () => { alive = false; clearInterval(id); };
+  }, [url, ms]);
+  return [data, err];
 }
 
-function render(d) {
-  window.__lagState = d;
-  const { snap, stats } = d, r = snap.results, cfg = snap.cfg;
-  $("uptime").textContent = `up ${dur(snap.atMs - snap.startedAtMs)}`;
-  $("feeds").innerHTML = Object.entries(snap.feeds).map(([k, f]) =>
-    `<span><span class="dot" style="background:${DOT[f.state]}"></span>${FEED[k]} ${age(f.ageMs)}</span>`).join("")
-    + (snap.geoblock ? `<span class="${snap.geoblock.blocked ? "bad" : "good"}">${snap.geoblock.blocked ? "⛔ trading BLOCKED" : "✓ trading allowed"} from this server (${snap.geoblock.country ?? "?"})</span>` : `<span class="muted">trading allowed? checking…</span>`)
-    + (snap.orderRttMs ? `<span title="Measured round trip to Polymarket's order server; paper fills use ${snap.orderLatencyMs}ms">⏱ order server ${Math.round(snap.orderRttMs.p50)}ms (p90 ${Math.round(snap.orderRttMs.p90)}ms) · paper orders take ${snap.orderLatencyMs}ms${snap.cfg.latencyFromRtt ? " (measured)" : " (fixed)"}</span>` : "");
-  const bad = Object.entries(snap.feeds).filter(([, f]) => f.state !== "ok").map(([k, f]) => `${FEED[k]} is ${f.state}`);
-  $("banner").style.display = bad.length ? "block" : "none";
-  $("banner").textContent = bad.length ? `⚠ ${bad.join(", ")} — the bot will not trade until it recovers.` : "";
-
-  const open = snap.positions.reduce((s, p) => s + p.costUsd, 0);
-  const streak = stats.currentStreak;
-  $("cards").innerHTML = [
-    card("Balance", usd(r.balanceUsd), `started ${usd(cfg.startBalanceUsd, 0)} · ${usd(open)} in open bets`),
-    card("Total P&L", sUsd(r.pnlUsd), r.returnOnStaked == null ? "" : `${(r.returnOnStaked * 100).toFixed(1)}% on ${usd(r.stakedUsd, 0)} staked`, tone(r.pnlUsd)),
-    card("Win rate", r.winRate == null ? "—" : pct(r.winRate), `${r.wins} won · ${r.losses} lost of ${r.trades}`),
-    card("Max drawdown", stats.maxDrawdownUsd ? "-" + usd(stats.maxDrawdownUsd) : "$0.00", `${pct(stats.maxDrawdownPct, 1)} from the peak`, stats.maxDrawdownUsd ? "bad" : ""),
-    card("Current streak", streak === 0 ? "—" : `${Math.abs(streak)} ${streak > 0 ? "win" : "loss"}${Math.abs(streak) === 1 ? "" : streak > 0 ? "s" : "es"}`, "in a row", tone(streak)),
-    card("Longest streaks", `<span class="bad">${stats.longestLosingStreak}L</span> / <span class="good">${stats.longestWinningStreak}W</span>`, "losses / wins in a row"),
-    card("Best / worst bet", stats.bestUsd == null ? "—" : `<span class="good">${sUsd(stats.bestUsd)}</span>`, stats.worstUsd == null ? "" : `worst ${sUsd(stats.worstUsd)}`),
-  ].join("");
-
-  windowPanel(snap, d.reasonText);
-  positions(snap.positions);
-  trades(d.trades, cfg.startBalanceUsd, r.pnlUsd);
-  $("activity").innerHTML = d.activity.length
-    ? [...d.activity].reverse().map((a) => `<div><span class="muted">${hhmmss(a.atMs)}</span> <span class="${{ good: "good", bad: "bad", info: "info", quiet: "muted" }[a.tone] || ""}">${esc(a.tag)}</span> ${esc(a.text)}</div>`).join("")
-    : `<div class="empty">Nothing yet.</div>`;
-  lag(snap.lagCheck);
-  $("footer").textContent = `Updated ${hhmmss(snap.atMs)} ${TZ} (your local time) · updates every second · paper money only, no real orders`;
+function Top({ snap }) {
+  const geo = snap.geoblock;
+  return html`<header className="top">
+    <div className="brand"><h1>__BOT_NAME__</h1><span className="paper">Paper money</span><span className="uptime">running ${dur(snap.atMs - snap.startedAtMs)}</span></div>
+    <div className="pills">
+      ${Object.entries(snap.feeds).map(([k, f]) => html`<span className="pill" key=${k} title=${`${FEED[k]} feed is ${f.state}`}>
+        <span className="dot" style=${{ background: DOT[f.state] }}></span><b>${FEED[k]}</b>${age(f.ageMs)}</span>`)}
+      ${geo
+        ? html`<span className="pill"><span className="dot" style=${{ background: geo.blocked ? "var(--down)" : "var(--up)" }}></span>
+            <b>${geo.blocked ? "Trading blocked" : "Trading allowed"}</b>from ${geo.country ?? "?"}</span>`
+        : html`<span className="pill">Checking if trading is allowed…</span>`}
+      ${snap.orderRttMs && html`<span className="pill" title=${`Round trip to Polymarket's order server: median ${Math.round(snap.orderRttMs.p50)}ms, p90 ${Math.round(snap.orderRttMs.p90)}ms`}>
+        <b>Orders ${snap.orderLatencyMs}ms</b>${snap.cfg.latencyFromRtt ? "measured" : "fixed"}</span>`}
+    </div>
+  </header>`;
 }
 
-function windowPanel(snap, reasonText) {
+function Account({ snap, equity }) {
+  const r = snap.results, cfg = snap.cfg, open = snap.positions.reduce((s, p) => s + p.costUsd, 0);
+  const [win, setWin] = useState(0);
+  const bal = (equity ?? []).map((e) => ({ time: e.t, value: e.balance }));
+  const span = bal.length ? bal[bal.length - 1].time - bal[0].time + 600 : 86400;
+  const windows = [{ label: "All", secs: span }, { label: "24h", secs: 86400 }, { label: "6h", secs: 6 * 3600 }];
+  return html`<section className="panel account">
+    <div className="label">Balance</div>
+    ${M(usd(r.balanceUsd), "balance")}
+    <div className="account-line">
+      <span><span className=${"big " + tone(r.pnlUsd)}>${M(sUsd(r.pnlUsd))}</span> since the ${usd(cfg.startBalanceUsd, 0)} start</span>
+      ${r.returnOnStaked != null && html`<span>${(r.returnOnStaked * 100).toFixed(1)}% return on ${usd(r.stakedUsd, 0)} staked</span>`}
+      <span>${usd(open)} in open bets</span>
+    </div>
+    <div className="chart" style=${{ height: 230 }}>
+      ${Liveline && bal.length
+        ? html`<${Guard}><${Liveline} data=${bal} value=${bal[bal.length - 1].value} color=${r.balanceUsd >= cfg.startBalanceUsd ? "#43d3a0" : "#f07468"}
+            theme="dark" showValue=${false} momentum=${false} badge=${false} window=${win || span} windows=${windows} onWindowChange=${setWin}
+            formatValue=${(v) => usd(v)} formatTime=${(t) => new Date(t * 1000).toLocaleString("en-GB", { weekday: "short", hour: "2-digit", minute: "2-digit" })}
+            referenceLine=${{ value: cfg.startBalanceUsd, label: "start" }} /><//>`
+        : html`<div className="empty">${Liveline ? "The balance line starts after the first settled bet." : "Loading chart…"}</div>`}
+    </div>
+  </section>`;
+}
+
+function Ring({ left }) {
+  const r = 31, c = 2 * Math.PI * r, done = Math.min(1, Math.max(0, 1 - left / 300));
+  const text = `${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, "0")}`;
+  return html`<div className="ring" aria-label=${`${text} left in this window`}>
+    <svg viewBox="0 0 74 74"><circle cx="37" cy="37" r=${r} fill="none" stroke="#24324a" stroke-width="5" />
+      <circle cx="37" cy="37" r=${r} fill="none" stroke=${left < 60 ? "var(--amber)" : "var(--pm)"} stroke-width="5" stroke-linecap="round"
+        stroke-dasharray=${c} stroke-dashoffset=${c * (1 - done)} style=${{ transition: "stroke-dashoffset 1s linear" }} /></svg>
+    <div className="t">${M(text)}</div>
+  </div>`;
+}
+
+function Window({ snap, reasonText }) {
   const w = snap.window, theta = snap.cfg.theta;
-  if (!w) { $("window").innerHTML = `<div class="empty">Waiting for the current window…</div>`; return; }
-  const left = Math.max(0, w.secondsLeft), done = Math.min(1, 1 - left / 300);
-  const vsBeat = (v) => (v == null || !w.beat ? "" : ` <span class="${v - w.beat.value >= 0 ? "good" : "bad"}">${v - w.beat.value >= 0 ? "▲ +" : "▼ -"}$${Math.abs(v - w.beat.value).toFixed(0)}</span>`);
-  const range = 0.5, pos = (g) => Math.max(0, Math.min(100, ((g + range) / (2 * range)) * 100));
-  $("window").innerHTML = `
-    <div class="row"><span>${hhmm(w.startSec * 1000)}–${hhmm((w.startSec + 300) * 1000)} ${TZ}</span><span class="mono">${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, "0")} left</span></div>
-    <div class="bar"><div style="width:${(done * 100).toFixed(1)}%"></div></div>
-    <div class="row" style="margin-top:8px"><span class="muted">Price to beat</span><span class="mono">${w.beat ? usd(w.beat.value) : "not known yet"}</span></div>
-    <div class="row"><span class="muted">Bitcoin (Chainlink)</span><span class="mono">${w.chainlink == null ? "—" : usd(w.chainlink) + vsBeat(w.chainlink)}</span></div>
-    <div class="row"><span class="muted">Bot's UP chance</span><span class="mono">${w.fair ? pct(w.fair.fair) : "—"}</span></div>
-    <div class="row"><span class="muted">Polymarket UP price</span><span class="mono">${w.upMid == null ? "—" : `${w.upMid.toFixed(2)} (${pct(w.upMid)})`}</span></div>
-    <div class="row"><span class="muted">Gap</span><span class="mono ${w.gap != null && Math.abs(w.gap) > theta ? "warn" : ""}">${w.gap == null ? "—" : (w.gap >= 0 ? "+" : "") + w.gap.toFixed(3)}</span></div>
-    <div class="meter"><div class="track"></div>
-      <div class="thr" style="left:${pos(-theta)}%"></div><div class="thr" style="left:${pos(theta)}%"></div>
-      ${w.gap == null ? "" : `<div class="pin" style="left:${pos(w.gap)}%"></div>`}</div>
-    <div class="meter-labels"><span>bet DOWN</span><span>gap ±${theta.toFixed(2)} triggers a bet</span><span>bet UP</span></div>
-    <div class="status">▶ ${esc(reasonText || "")}</div>`;
+  if (!w) return html`<section className="panel win"><h2>This window</h2><div className="empty">Waiting for the next 5-minute window…</div></section>`;
+  const left = Math.max(0, w.secondsLeft);
+  const diff = w.chainlink != null && w.beat ? w.chainlink - w.beat.value : null;
+  const pos = (g) => Math.max(0, Math.min(100, ((g + 0.5) / 1) * 100));
+  const firing = w.gap != null && Math.abs(w.gap) > theta;
+  const bet = snap.positions.find((p) => p.slug === w.slug);
+  const fair = w.fair?.fair;
+  return html`<section className="panel win">
+    <div className="win-head">
+      <div><h2>This window</h2><div className="dim" style=${{ fontSize: 14 }}>${hhmm(w.startSec * 1000)} to ${hhmm((w.startSec + 300) * 1000)} ${TZ}</div></div>
+      <${Ring} left=${left} />
+    </div>
+    <div>
+      <div className="dim" style=${{ fontSize: 13 }}>Bitcoin on Chainlink</div>
+      <div className="btc">${w.chainlink == null ? "—" : M(usd(w.chainlink))}</div>
+      <div style=${{ fontSize: 14 }}>
+        ${diff == null ? html`<span className="dim">Price to beat not known yet</span>`
+          : html`<span className=${diff >= 0 ? "good" : "bad"}>${M(`${diff >= 0 ? "▲" : "▼"} ${usd(Math.abs(diff), 0)}`)}</span>
+              <span className="dim"> ${diff >= 0 ? "above" : "below"} the ${usd(w.beat.value)} to beat</span>`}
+      </div>
+    </div>
+    <div className="odds">
+      <div className="odd"><span className="name">Bot's UP chance</span><div className="track"><div className="fill" style=${{ width: fair == null ? 0 : pct(fair, 1), background: "var(--up)" }}></div></div>
+        <span className="num">${fair == null ? "—" : M(pct(fair))}</span></div>
+      <div className="odd"><span className="name">Polymarket UP</span><div className="track"><div className="fill" style=${{ width: w.upMid == null ? 0 : pct(w.upMid, 1), background: "var(--pm)" }}></div></div>
+        <span className="num">${w.upMid == null ? "—" : M(pct(w.upMid))}</span></div>
+    </div>
+    <div>
+      <div className="kv"><span>Gap between the two</span><span className=${firing ? "warn" : ""}>${w.gap == null ? "—" : M(`${w.gap >= 0 ? "+" : ""}${(w.gap * 100).toFixed(1)} pts`)}</span></div>
+      <div className="meter" role="img" aria-label=${`Gap ${w.gap == null ? "unknown" : (w.gap * 100).toFixed(1)} points; a bet triggers beyond ${(theta * 100).toFixed(0)}`}>
+        <div className="zone" style=${{ left: 0, width: pos(-theta) + "%" }}></div>
+        <div className="zone" style=${{ left: pos(theta) + "%", right: 0 }}></div>
+        <div className="line"></div>
+        <div className="thr" style=${{ left: pos(-theta) + "%" }}></div><div className="thr" style=${{ left: pos(theta) + "%" }}></div>
+        ${w.gap != null && html`<div className="pin" style=${{ left: pos(w.gap) + "%", background: firing ? "var(--amber)" : "var(--paper)" }}></div>`}
+      </div>
+      <div className="meter-legend"><span>Bet DOWN</span><span>Trigger at ±${(theta * 100).toFixed(0)} pts</span><span>Bet UP</span></div>
+    </div>
+    ${bet
+      ? html`<div className="bet-now" style=${{ borderColor: bet.side === "UP" ? "var(--up)" : "var(--down)" }}>
+          Bet <span className=${"side " + bet.side}>${bet.side}</span> at ${(bet.avgPrice * 100).toFixed(0)}¢ with ${usd(bet.costUsd)}.
+          ${bet.unrealizedUsd != null && html` Worth <span className=${tone(bet.unrealizedUsd)}>${M(sUsd(bet.unrealizedUsd))}</span> now.`}</div>`
+      : html`<div className="status"><span className="dot" style=${{ background: firing ? "var(--amber)" : "var(--fog)" }}></span><span>${reasonText || "Watching"}</span></div>`}
+  </section>`;
 }
 
-function positions(list) {
-  if (!list.length) { $("positions").innerHTML = `<div class="empty">No open bets. The bot bets when the gap crosses a yellow line.</div>`; return; }
-  $("positions").innerHTML = `<table><tr><th>Window</th><th>Side</th><th class="r">Staked</th><th class="r">Price</th><th class="r">Worth now</th><th class="r">P&L now</th><th class="r">Pays if win</th><th class="r">Win chance</th></tr>`
-    + list.map((p) => {
-      const closed = p.status === "awaiting" || p.winChance == null;
-      const chance = p.winChance ?? p.lastWinChance;
-      const verdict = p.likely === "won" ? ' <span class="good">· likely WON</span>' : p.likely === "lost" ? ' <span class="bad">· likely LOST</span>' : "";
-      const pnl = p.unrealizedUsd ?? p.likelyPnlUsd;
-      const pnlCell = pnl == null ? "—" : `${sUsd(pnl)}${p.unrealizedUsd == null ? (p.likely ? "" : " exp.") : ""}`;
-      return `<tr><td>${winLabel(p.slug)}${p.status === "awaiting" ? ' <span class="muted">(waiting for result)</span>' : ""}${verdict}</td><td>${p.side}</td>
-      <td class="r">${usd(p.costUsd)}</td><td class="r">${p.avgPrice.toFixed(3)}</td><td class="r">${p.valueUsd == null ? "—" : usd(p.valueUsd)}</td>
-      <td class="r ${tone(pnl ?? 0)}">${pnlCell}</td><td class="r good">${sUsd(p.paysIfWinUsd)}</td>
-      <td class="r">${chance == null ? "—" : pct(chance) + (closed && p.winChance == null ? " (last)" : "")}</td></tr>`;
-    }).join("") + `</table>`;
+function Strip({ snap, stats }) {
+  const r = snap.results, s = stats.currentStreak, n = Math.abs(s);
+  const cell = (k, v, sub, cls = "") => html`<div><div className="k">${k}</div>${M(v, "v " + cls)}<div className="s">${sub}</div></div>`;
+  return html`<div className="strip">
+    ${cell("Win rate", r.winRate == null ? "—" : pct(r.winRate), `${r.wins} won, ${r.losses} lost of ${r.trades}`)}
+    ${cell("Max drawdown", stats.maxDrawdownUsd ? "-" + usd(stats.maxDrawdownUsd) : "$0.00", `${pct(stats.maxDrawdownPct, 1)} below the peak`, stats.maxDrawdownUsd ? "bad" : "")}
+    ${cell("Current streak", s === 0 ? "—" : `${n} ${s > 0 ? (n === 1 ? "win" : "wins") : (n === 1 ? "loss" : "losses")}`, "in a row", tone(s))}
+    <div><div className="k">Longest streaks</div><span className="v"><span className="good">${stats.longestWinningStreak} wins</span> <span className="dim">/</span> <span className="bad">${stats.longestLosingStreak} losses</span></span><div className="s">in a row, all time</div></div>
+    ${cell("Best bet", stats.bestUsd == null ? "—" : sUsd(stats.bestUsd), stats.worstUsd == null ? "" : `Worst ${sUsd(stats.worstUsd)}`, "good")}
+  </div>`;
 }
 
-function trades(list, start, totalPnl) {
-  if (!list.length) { $("trades").innerHTML = `<div class="empty">No settled bets yet.</div>`; return; }
-  let bal = start + totalPnl;
-  const rows = list.map((t) => { const after = bal; bal -= t.pnlUsd; return { t, after }; });
-  $("trades").innerHTML = `<table><tr><th>Settled</th><th>Window</th><th>Bet</th><th>Winner</th><th class="r">Staked</th><th class="r">Price</th><th class="r">P&L</th><th class="r">Balance</th></tr>`
-    + rows.map(({ t, after }) => `<tr><td class="muted">${hhmm(t.settledAtMs)}</td><td>${winLabel(t.slug)}</td><td>${t.side}</td><td>${t.winner}</td>
-      <td class="r">${usd(t.costUsd)}</td><td class="r">${t.avgPrice.toFixed(3)}</td><td class="r ${tone(t.pnlUsd)}">${sUsd(t.pnlUsd)}</td><td class="r">${usd(after)}</td></tr>`).join("")
-    + `</table>${list.length >= 200 ? '<div class="muted" style="font-size:12px;margin-top:6px">Showing the latest 200.</div>' : ""}`;
-}
-
-function lag(l) {
-  if (!l.signals) { $("lag").innerHTML = `<div class="empty">No signals yet.</div>`; return; }
-  const mv = l.moves.map((m) => `+${m.sec}s <span class="${tone(m.mean ?? 0)}">${m.mean == null ? "—" : (m.mean >= 0 ? "+" : "") + (m.mean * 100).toFixed(1) + "¢"}</span>`).join(" &nbsp; ");
-  const pnlTxt = (f) => `<span class="${tone(f.pnlPerShare ?? 0)}">${f.pnlPerShare == null ? "—" : (f.pnlPerShare >= 0 ? "+" : "") + (f.pnlPerShare * 100).toFixed(1) + "¢/share (" + f.resolved + ")"}</span>`;
-  const row = (f, label) => `<div class="row mono"><span>${label}</span><span>filled ${f.filled}/${f.priced}</span><span>${f.avgOverAsk == null ? "—" : (f.avgOverAsk >= 0 ? "+" : "") + (f.avgOverAsk * 100).toFixed(1) + "¢ over seen"}</span>${pnlTxt(f)}</div>`;
-  const fl = l.common ? l.fills.map((f, i) => row(f, i === 0 ? f.label + " (actual)" : f.label)).join("") : `<div class="empty">No signal has every delay recorded yet.</div>`;
-  $("lag").innerHTML = `<div class="muted" style="font-size:12px">After our signals, Polymarket's price moved toward our side by:</div><div class="mono" style="margin:4px 0 10px">${mv}</div>`
-    + `<div class="muted" style="font-size:12px">All ${l.signals} signals, actual fills:</div>${row(l.allActual, l.allActual.label + " (actual)")}`
-    + `<div class="muted" style="font-size:12px;margin-top:8px">Same ${l.common} signals at every delay (fill rate, price vs. what we saw, profit per share held to the result):</div>${fl}`
-    + `<div class="muted" style="font-size:12px;margin-top:8px">A real lag edge shows clearly positive moves and pricier late fills. Numbers near zero mean no lag.</div>`;
-}
-
-async function tick() {
-  try {
-    const res = await fetch("/api/state", { cache: "no-store" });
-    if (res.ok) render(await res.json());
-    else $("footer").textContent = res.status === 503 ? "Bot is starting…" : `Error ${res.status}`;
-  } catch { $("footer").textContent = "Connection lost, retrying…"; }
-}
-tick();
-setInterval(tick, 1000);
-</script>
-<script type="module">
-import React from "https://esm.sh/react@18.3.1";
-import { createRoot } from "https://esm.sh/react-dom@18.3.1/client";
-import { Liveline } from "https://esm.sh/liveline@0.0.7?deps=react@18.3.1,react-dom@18.3.1";
-
-const h = React.createElement;
-const roots = Object.fromEntries(["account", "btc", "odds", "gap", "edge"].map((k) => [k, createRoot(document.getElementById("chart-" + k))]));
+// Liveline opens on the first preset, so the default goes first.
+const LIVE = [{ label: "5m", secs: 300 }, { label: "1m", secs: 60 }, { label: "15m", secs: 900 }];
 const clock = (t) => new Date(t * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-const dayClock = (t) => new Date(t * 1000).toLocaleString("en-GB", { weekday: "short", hour: "2-digit", minute: "2-digit" });
-const money = (v) => "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const live = [{ label: "5m", secs: 300 }, { label: "1m", secs: 60 }, { label: "15m", secs: 900 }];
-const win = { btc: 300, odds: 300, gap: 300, account: 0, edge: 0 };
-const pick = (k) => (s) => { win[k] = s; };
-const pts = (rows, key, scale = 1) => rows.filter((p) => p[key] != null).map((p) => ({ time: p.t, value: p[key] * scale }));
-const last = (a) => (a.length ? a[a.length - 1].value : 0);
+const series = (rows, key, scale = 1) => rows.filter((p) => p[key] != null).map((p) => ({ time: p.t, value: p[key] * scale }));
+const lastV = (a) => (a.length ? a[a.length - 1].value : 0);
 
-function openBet() {
-  const d = window.__lagState, w = d?.snap?.window;
-  return w && d.snap.positions.find((x) => x.slug === w.slug);
+// A chart that throws shows a note instead of taking the whole page down.
+class Guard extends React.Component {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() { return this.state.failed ? html`<div className="empty">This chart failed to draw. Reload the page to retry.</div>` : this.props.children; }
 }
 
-async function drawLive() {
-  try {
-    const res = await fetch("/api/series", { cache: "no-store" });
-    if (!res.ok) return;
-    const rows = await res.json();
-    const theta = window.__lagState?.snap?.cfg?.theta ?? 0.1;
-    const bn = pts(rows, "bn"), cl = pts(rows, "cl"), up = pts(rows, "up", 100), fair = pts(rows, "fair", 100);
-    const beatRow = [...rows].reverse().find((p) => p.beat != null);
-    roots.btc.render(h(Liveline, {
-      series: [
-        { id: "bn", label: "Binance (adj.)", color: "#f2c94c", data: bn, value: last(bn) },
-        { id: "cl", label: "Chainlink", color: "#a78bfa", data: cl, value: last(cl) },
-      ],
-      theme: "dark", window: win.btc, windows: live, onWindowChange: pick("btc"), loading: cl.length === 0,
-      formatValue: (v) => money(v), formatTime: clock,
-      referenceLine: beatRow ? { value: beatRow.beat, label: "to beat " + money(beatRow.beat) } : undefined,
-    }));
-    const p = openBet();
-    roots.odds.render(h(Liveline, {
-      series: [
-        { id: "pm", label: "Polymarket UP", color: "#6fb7ff", data: up, value: last(up) },
-        { id: "bot", label: "Bot's UP chance", color: "#3ddc84", data: fair, value: last(fair) },
-      ],
-      theme: "dark", window: win.odds, windows: live, onWindowChange: pick("odds"), loading: up.length === 0,
-      formatValue: (v) => v.toFixed(1) + "%", formatTime: clock,
-      referenceLine: p ? { value: (p.side === "UP" ? p.avgPrice : 1 - p.avgPrice) * 100, label: `bet ${p.side} @ ${(p.avgPrice * 100).toFixed(0)}¢` } : undefined,
-    }));
-    const gap = rows.filter((r) => r.up != null && r.fair != null).map((r) => ({ time: r.t, value: Math.abs(r.fair - r.up) * 100 }));
-    roots.gap.render(h(Liveline, {
-      data: gap, value: last(gap), color: "#f2c94c", theme: "dark", window: win.gap, windows: live, onWindowChange: pick("gap"),
-      loading: gap.length === 0, momentum: false, badge: false, formatValue: (v) => v.toFixed(1) + " pts", formatTime: clock,
-      referenceLine: { value: theta * 100, label: "trigger " + (theta * 100).toFixed(0) },
-    }));
-  } catch { /* next tick retries */ }
+function ChartPanel({ title, sub, height, children }) {
+  return html`<section className="panel"><h2>${title}</h2><p className="sub">${sub}</p>
+    <div className="chart" style=${{ height }}><${Guard}>${children}<//></div></section>`;
 }
 
-async function drawHistory() {
-  try {
-    const res = await fetch("/api/equity", { cache: "no-store" });
-    if (!res.ok) return;
-    const rows = await res.json();
-    if (!rows.length) return;
-    const span = rows[rows.length - 1].t - rows[0].t + 600;
-    const hist = [{ label: "6h", secs: 6 * 3600 }, { label: "24h", secs: 86400 }, { label: "All", secs: span }];
-    if (!win.account) win.account = span;
-    if (!win.edge) win.edge = span;
-    const bal = rows.map((r) => ({ time: r.t, value: r.balance }));
-    const start = window.__lagState?.snap?.cfg?.startBalanceUsd ?? 10000;
-    roots.account.render(h(Liveline, {
-      data: bal, value: last(bal), color: last(bal) >= start ? "#3ddc84" : "#ff5d5d", theme: "dark", showValue: true, momentum: false, badge: false,
-      window: win.account, windows: hist, onWindowChange: pick("account"), formatValue: money, formatTime: dayClock,
-      referenceLine: { value: start, label: "start " + money(start) },
-    }));
-    const edge = rows.filter((r) => r.n >= 10).map((r) => ({ time: r.t, value: r.rollingPerShare * 100 }));
-    roots.edge.render(h(Liveline, {
-      data: edge, value: last(edge), color: last(edge) >= 0 ? "#3ddc84" : "#ff5d5d", theme: "dark", momentum: false, badge: false,
-      window: win.edge, windows: hist, onWindowChange: pick("edge"), loading: edge.length === 0,
-      formatValue: (v) => (v >= 0 ? "+" : "") + v.toFixed(1) + "¢", formatTime: dayClock, referenceLine: { value: 0, label: "break-even" },
-    }));
-  } catch { /* next tick retries */ }
+function Charts({ snap, rows, equity }) {
+  const [wins, setWins] = useState({ btc: 300, odds: 300, gap: 300, edge: 0 });
+  const set = (k) => (v) => setWins((w) => ({ ...w, [k]: v }));
+  if (!Liveline) return null;
+  rows = rows ?? [];
+  const theta = snap.cfg.theta;
+  const bn = series(rows, "bn"), cl = series(rows, "cl"), up = series(rows, "up", 100), fair = series(rows, "fair", 100);
+  const gap = rows.filter((r) => r.up != null && r.fair != null).map((r) => ({ time: r.t, value: Math.abs(r.fair - r.up) * 100 }));
+  const beat = [...rows].reverse().find((p) => p.beat != null)?.beat;
+  const w = snap.window, bet = w && snap.positions.find((p) => p.slug === w.slug);
+  const edge = (equity ?? []).filter((r) => r.n >= 10).map((r) => ({ time: r.t, value: r.rollingPerShare * 100 }));
+  const span = equity?.length ? equity[equity.length - 1].t - equity[0].t + 600 : 86400;
+  const hist = [{ label: "All", secs: span }, { label: "24h", secs: 86400 }, { label: "6h", secs: 6 * 3600 }];
+  // Liveline reads `data` even on multi-series charts while their series are still empty.
+  const common = { theme: "dark", formatTime: clock, windows: LIVE, data: [] };
+  return html`<div className="charts">
+    <${ChartPanel} title="Bitcoin vs the price to beat" sub="Binance, lined up with Chainlink, moves first. Chainlink decides the window. Dashed: the price to beat." height=${230}>
+      <${Liveline} ...${common} series=${[{ id: "bn", label: "Binance", color: "#f3b44a", data: bn, value: lastV(bn) }, { id: "cl", label: "Chainlink", color: "#a493ff", data: cl, value: lastV(cl) }]}
+        window=${wins.btc} onWindowChange=${set("btc")} loading=${cl.length === 0} formatValue=${(v) => usd(v)}
+        referenceLine=${beat ? { value: beat, label: "to beat" } : undefined} />
+    <//>
+    <${ChartPanel} title="Odds: Polymarket vs the bot" sub="Chance that Bitcoin ends the window up, in %. Dashed: the price of our open bet." height=${230}>
+      <${Liveline} ...${common} series=${[{ id: "pm", label: "Polymarket", color: "#62a8ff", data: up, value: lastV(up) }, { id: "bot", label: "Bot", color: "#43d3a0", data: fair, value: lastV(fair) }]}
+        window=${wins.odds} onWindowChange=${set("odds")} loading=${up.length === 0} formatValue=${(v) => v.toFixed(1) + "%"}
+        referenceLine=${bet ? { value: (bet.side === "UP" ? bet.avgPrice : 1 - bet.avgPrice) * 100, label: `bet ${bet.side}` } : undefined} />
+    <//>
+    <${ChartPanel} title="Gap vs the trigger" sub="How far apart the two odds lines are. Above the dashed line, the bot bets." height=${190}>
+      <${Liveline} ...${common} data=${gap} value=${lastV(gap)} color="#f3b44a" window=${wins.gap} onWindowChange=${set("gap")}
+        loading=${gap.length === 0} momentum=${false} badge=${false} formatValue=${(v) => v.toFixed(1) + " pts"}
+        referenceLine=${{ value: theta * 100, label: "trigger" }} />
+    <//>
+    <${ChartPanel} title="Is the edge holding?" sub="Average profit per share over the last 50 settled bets. Above zero means winning." height=${190}>
+      <${Liveline} theme="dark" data=${edge} value=${lastV(edge)} color=${lastV(edge) >= 0 ? "#43d3a0" : "#f07468"} momentum=${false} badge=${false}
+        window=${wins.edge || span} windows=${hist} onWindowChange=${set("edge")} loading=${edge.length === 0}
+        formatValue=${(v) => (v >= 0 ? "+" : "") + v.toFixed(1) + "¢"} formatTime=${(t) => new Date(t * 1000).toLocaleString("en-GB", { weekday: "short", hour: "2-digit", minute: "2-digit" })}
+        referenceLine=${{ value: 0, label: "break-even" }} />
+    <//>
+  </div>`;
 }
-drawLive(); drawHistory();
-setInterval(drawLive, 1000);
-setInterval(drawHistory, 15000);
-</script>
-<script>
-setTimeout(() => {
-  for (const el of document.querySelectorAll(".lv"))
-    if (el.querySelector(".empty")) el.innerHTML = '<div class="empty">Chart unavailable (could not load the chart library). The rest of the dashboard still works.</div>';
-}, 15000);
+
+function OpenBets({ list }) {
+  return html`<section className="panel"><h2>Open bets</h2><p className="sub">Bets waiting for their window to end and settle.</p>
+    ${!list.length ? html`<div className="empty">No open bets. The bot bets when the gap crosses the trigger.</div>` : html`<div className="scroll"><table>
+      <thead><tr><th>Window</th><th>Side</th><th className="r">Staked</th><th className="r">Price</th><th className="r">Profit now</th><th className="r">Pays if it wins</th><th className="r">Win chance</th></tr></thead>
+      <tbody>${list.map((p) => {
+        const chance = p.winChance ?? p.lastWinChance, pnl = p.unrealizedUsd ?? p.likelyPnlUsd;
+        return html`<tr key=${p.id}>
+          <td>${winLabel(p.slug)}${p.likely ? html`<span className=${"verdict " + (p.likely === "won" ? "good" : "bad")}>likely ${p.likely}</span>`
+            : p.status === "awaiting" ? html`<span className="verdict dim">waiting for result</span>` : null}</td>
+          <td><span className=${"side " + p.side}>${p.side}</span></td>
+          <td className="r">${usd(p.costUsd)}</td><td className="r">${(p.avgPrice * 100).toFixed(1)}¢</td>
+          <td className=${"r " + tone(pnl ?? 0)}>${pnl == null ? "—" : M(sUsd(pnl) + (p.unrealizedUsd == null && !p.likely ? " expected" : ""))}</td>
+          <td className="r good">${sUsd(p.paysIfWinUsd)}</td>
+          <td className="r">${chance == null ? "—" : M(pct(chance))}${p.winChance == null && chance != null ? html`<span className="dim"> last</span>` : null}</td></tr>`;
+      })}</tbody></table></div>`}
+  </section>`;
+}
+
+function Settled({ list, start, pnl }) {
+  let bal = start + pnl;
+  const rows = list.map((t) => { const after = bal; bal -= t.pnlUsd; return { t, after }; });
+  return html`<section className="panel"><h2>Settled bets</h2><p className="sub">Newest first${list.length >= 200 ? ", latest 200 shown" : ""}.</p>
+    ${!list.length ? html`<div className="empty">No settled bets yet.</div>` : html`<div className="scroll tall"><table>
+      <thead><tr><th>Settled</th><th>Window</th><th>Bet</th><th>Result</th><th className="r">Staked</th><th className="r">Price</th><th className="r">Profit</th><th className="r">Balance</th></tr></thead>
+      <tbody>${rows.map(({ t, after }) => html`<tr key=${t.id}>
+        <td className="dim">${hhmm(t.settledAtMs)}</td><td>${winLabel(t.slug)}</td><td><span className=${"side " + t.side}>${t.side}</span></td>
+        <td className=${t.side === t.winner ? "good" : "bad"}>${t.side === t.winner ? "Won" : "Lost"}</td>
+        <td className="r">${usd(t.costUsd)}</td><td className="r">${(t.avgPrice * 100).toFixed(1)}¢</td>
+        <td className=${"r " + tone(t.pnlUsd)}>${sUsd(t.pnlUsd)}</td><td className="r">${usd(after)}</td></tr>`)}</tbody></table></div>`}
+  </section>`;
+}
+
+function Activity({ list }) {
+  return html`<section className="panel"><h2>Activity</h2><p className="sub">What the bot did, newest first.</p>
+    ${!list.length ? html`<div className="empty">Nothing yet.</div>` : html`<div className="feed">
+      ${[...list].reverse().map((a, i) => html`<div key=${a.atMs + ":" + i}><time>${hhmmss(a.atMs)}</time><span className=${TONE[a.tone] ?? ""}>${a.tag}</span><span>${a.text}</span></div>`)}</div>`}
+  </section>`;
+}
+
+function LagCheck({ l }) {
+  if (!l.signals) return html`<section className="panel"><h2>Is the lag real?</h2><div className="empty">No signals yet.</div></section>`;
+  const row = (f, label) => html`<tr key=${label}><td>${label}</td><td className="r">${f.filled}/${f.priced}</td>
+    <td className="r">${f.avgOverAsk == null ? "—" : cents(f.avgOverAsk)}</td>
+    <td className=${"r " + tone(f.pnlPerShare ?? 0)}>${f.pnlPerShare == null ? "—" : cents(f.pnlPerShare)}<span className="dim"> (${f.resolved})</span></td></tr>`;
+  return html`<section className="panel"><h2>Is the lag real?</h2>
+    <p className="sub">After our ${l.signals} signals, Polymarket's price moved toward our side by:</p>
+    <div className="lagmoves">${l.moves.map((m) => html`<span key=${m.sec}><span className="dim">${m.sec}s later </span><span className=${tone(m.mean ?? 0)}>${m.mean == null ? "—" : cents(m.mean)}</span></span>`)}</div>
+    <div className="scroll"><table>
+      <thead><tr><th>Order delay</th><th className="r">Filled</th><th className="r">Paid vs seen</th><th className="r">Profit per share</th></tr></thead>
+      <tbody>
+        ${row(l.allActual, `All signals, ${l.allActual.label}`)}
+        ${l.common ? l.fills.map((f, i) => row(f, i === 0 ? `${f.label}, ours` : f.label)) : null}
+      </tbody></table></div>
+    <p className="note">${l.common ? `Rows after the first use the same ${l.common} signals at every delay.` : "No signal has every delay recorded yet."}
+      A real lag shows positive moves and costlier fills the slower we are.</p>
+  </section>`;
+}
+
+function App() {
+  const [state, err] = usePoll("/api/state", 1000);
+  const [rows] = usePoll("/api/series", 1000);
+  const [equity] = usePoll("/api/equity", 15000);
+  if (!state) return html`<div className="empty">${err || "Loading the dashboard…"}</div>`;
+  const { snap, stats } = state;
+  const bad = Object.entries(snap.feeds).filter(([, f]) => f.state !== "ok").map(([k, f]) => `${FEED[k]} is ${f.state}`);
+  return html`
+    <${Top} snap=${snap} />
+    ${bad.length > 0 && html`<div className="banner">${bad.join(", ")}. The bot won't bet until the feed recovers.</div>`}
+    ${err && html`<div className="banner">${err}</div>`}
+    <div className="hero"><${Account} snap=${snap} equity=${equity} /><${Window} snap=${snap} reasonText=${state.reasonText} /></div>
+    <${Strip} snap=${snap} stats=${stats} />
+    <${Charts} snap=${snap} rows=${rows} equity=${equity} />
+    <div className="two"><${OpenBets} list=${snap.positions} /><${Activity} list=${state.activity} /></div>
+    <div className="two"><${Settled} list=${state.trades} start=${snap.cfg.startBalanceUsd} pnl=${snap.results.pnlUsd} /><${LagCheck} l=${snap.lagCheck} /></div>
+    <footer>Updated ${hhmmss(snap.atMs)} ${TZ}, your local time. Paper money only, no real orders.</footer>`;
+}
+
+const root = createRoot(document.getElementById("app"));
+const draw = () => root.render(html`<${App} />`);
+draw();
+// Charts and number morphing load separately, so the numbers still show if either library is unreachable.
+import("https://esm.sh/liveline@0.0.7?deps=react@18.3.1,react-dom@18.3.1").then((m) => { Liveline = m.Liveline; draw(); }).catch(() => {});
+import("https://esm.sh/torph@0.1.3/react?deps=react@18.3.1").then((m) => { Morph = m.TextMorph; draw(); }).catch(() => {});
 </script>
 </body>
 </html>
