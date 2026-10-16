@@ -1,6 +1,7 @@
 /**
  * Read-only web view of the paper bot: GET / serves the page, GET /api/state the latest snapshot plus ledger stats.
- * Optional HTTP basic auth via a password (any username). No write routes.
+ * Several strategies can share one page: GET /api/envs lists them and `?env=<key>` picks one on every other route
+ * (the first strategy when omitted). Optional HTTP basic auth via a password (any username). No write routes.
  */
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
@@ -13,6 +14,7 @@ import { activityText, REASON_TEXT } from "../tui/lagText.js";
 const PAGE_HTML = readFileSync(new URL("./web.html", import.meta.url), "utf8");
 
 export type WebSource = {
+  key: string; name: string;
   snapshot: () => LagSnapshot | null; ledger: () => readonly LedgerRow[]; signals: () => unknown[]; outcomes: () => unknown[];
   series: () => unknown;
 };
@@ -47,15 +49,34 @@ function authorized(req: IncomingMessage, password: string | null): boolean {
   return decoded.slice(decoded.indexOf(":") + 1) === password;
 }
 
-export function startWeb(port: number, src: WebSource, password: string | null, log: (l: string) => void, name = "Lag Bot"): Server {
+/** Tab list: each strategy's name, trigger and results so far. */
+export function envList(sources: readonly WebSource[]) {
+  return sources.map((s) => {
+    const snap = s.snapshot();
+    return {
+      key: s.key, name: s.name, theta: snap?.cfg.theta ?? null,
+      balanceUsd: snap?.results.balanceUsd ?? null, pnlUsd: snap?.results.pnlUsd ?? null, trades: snap?.results.trades ?? 0,
+    };
+  });
+}
+
+export function startWeb(port: number, sources: readonly WebSource[], password: string | null, log: (l: string) => void, name = "Lag Bot"): Server {
   const page = PAGE_HTML.replaceAll("__BOT_NAME__", name.replace(/[<>&"]/g, ""));
   const server = createServer((req, res) => {
     if (!authorized(req, password)) {
       res.writeHead(401, { "WWW-Authenticate": 'Basic realm="lag bot"' }).end("auth required");
       return;
     }
-    const path = (req.url ?? "/").split("?")[0];
+    const url = new URL(req.url ?? "/", "http://x");
+    const path = url.pathname;
     if (req.method !== "GET") { res.writeHead(405).end(); return; }
+    if (path === "/api/envs") {
+      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(envList(sources)));
+      return;
+    }
+    const key = url.searchParams.get("env");
+    const src = key ? sources.find((s) => s.key === key) : sources[0];
+    if (!src) { res.writeHead(404).end("no such strategy"); return; }
     if (path === "/api/state") {
       const snap = src.snapshot();
       if (!snap) { res.writeHead(503, { "content-type": "application/json" }).end('{"starting":true}'); return; }

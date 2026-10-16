@@ -164,3 +164,26 @@ test("equityCurve: balance after each settled bet in settle order, rolling mean 
   assert.deepEqual(c.map((p) => [p.t, p.balance, p.n]), [[1, 1100, 1], [2, 1120, 2], [3, 1070, 2]]);
   near(c[2]!.rollingPerShare, (0.2 - 0.4) / 2);
 });
+
+test("strategies on shared feeds: each keeps its own bets, balance and trigger; the tab list shows each one", async () => {
+  const { envList } = await import("../src/lag/web.js");
+  const main = mkdtempSync(join(tmpdir(), "lag-main-")), wide = mkdtempSync(join(tmpdir(), "lag-wide-"));
+  const old = `btc-updown-5m-${START - 600}`;
+  const s = new LagStore(wide);
+  s.addPosition({ ...pos, id: `${old}#1`, slug: old, side: "DOWN", shares: 200, costUsd: 100 });
+  s.settle({ slug: old, winner: "DOWN", priceToBeat: null, finalPrice: null, atMs: END_MS - 200_000 });
+  const engine = new LagEngine(DEFAULT_CONFIG, main, {
+    log: () => {}, now: () => END_MS - 60_000, variants: [{ key: "gap20", cfg: { ...DEFAULT_CONFIG, theta: 0.2 }, outDir: wide }],
+  });
+  assert.deepEqual(engine.strategies().map((x) => [x.key, x.cfg.theta]), [["main", DEFAULT_CONFIG.theta], ["gap20", 0.2]]);
+  assert.equal(engine.snapshot().results.trades, 0);
+  const w = engine.snapshot(undefined, "gap20");
+  assert.deepEqual([w.cfg.theta, w.results.trades], [0.2, 1]);
+  near(w.results.pnlUsd, 100);
+  assert.equal(engine.ledger("gap20").length, 1);
+  assert.equal(engine.ledger().length, 0);
+  const tabs = envList(engine.strategies().map(({ key }) => ({
+    key, name: key, snapshot: () => engine.snapshot(undefined, key), ledger: () => engine.ledger(key), signals: () => [], outcomes: () => [], series: () => [],
+  })));
+  assert.deepEqual(tabs.map((t) => [t.key, t.trades]), [["main", 0], ["gap20", 1]]);
+});

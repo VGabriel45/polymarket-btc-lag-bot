@@ -11,6 +11,8 @@
  *   LAG_MIN_LEFT=10 LAG_MAX_LEFT=290   only bet with this many seconds left in the window
  *   LAG_NAME="Lag bot"   title of the web view
  *   LAG_RECORD=1   also write the millisecond recorder (events.jsonl, ~2.5 GB/day); off by default
+ *   LAG_VARIANTS="gap15:0.15,gap20:0.20"   more strategies on the same feeds, same settings but this trigger; each keeps
+ *     its own bets in LAG_OUT-<key> and gets a tab in the web view
  *   --headless or LAG_HEADLESS=1   one console line per second instead of the dashboard (the default off a TTY)
  */
 import { readFileSync } from "node:fs";
@@ -52,6 +54,12 @@ const cfg: LagConfig = {
   volScale: calibration.volScale ?? DEFAULT_CONFIG.volScale,
 };
 const out = resolve(process.env.LAG_OUT || "data/lag-paper");
+const variants = (process.env.LAG_VARIANTS ?? "").split(",").filter(Boolean).map((v) => {
+  const [key, theta] = v.split(":");
+  const t = Number(theta);
+  if (!key || !/^[a-z0-9-]+$/.test(key) || !(t > 0 && t < 1)) throw new Error(`LAG_VARIANTS entry "${v}" should look like gap15:0.15`);
+  return { key, cfg: { ...cfg, theta: t }, outDir: `${out}-${key}` };
+});
 const durationSec = envNum("LAG_DURATION_SEC", 0, (x) => x >= 0);
 
 const headless = process.argv.includes("--headless") || process.env.LAG_HEADLESS === "1" || !process.stdout.isTTY;
@@ -66,14 +74,20 @@ const log = headless
       if (logTail.length > LOG_KEEP) logTail.splice(0, logTail.length - LOG_KEEP);
     };
 log(`lag paper: out=${out} ${JSON.stringify(cfg)}${durationSec ? ` duration=${durationSec}s` : ""}`);
+for (const v of variants) log(`strategy ${v.key}: theta=${v.cfg.theta} out=${v.outDir}`);
 const webPort = Number(process.env.LAG_WEB_PORT || process.env.PORT || 0);
 let latest: LagSnapshot | null = null;
 const wantSnapshots = !headless || webPort > 0;
 const engine = new LagEngine(cfg, out, {
-  log, record: process.env.LAG_RECORD === "1",
+  log, record: process.env.LAG_RECORD === "1", variants,
   onSnapshot: wantSnapshots ? (snap) => { latest = snap; if (!headless) emit?.({ snap, log: logTail }); } : undefined,
 });
-if (webPort > 0) startWeb(webPort, { snapshot: () => latest, ledger: () => engine.ledger(), signals: () => engine.signals(), outcomes: () => engine.outcomes(), series: () => engine.chartSeries() }, process.env.LAG_WEB_PASSWORD || null, log, process.env.LAG_NAME || "Lag Bot");
+const pts = (theta: number) => `Gap ${Math.round(theta * 100)}`;
+if (webPort > 0) startWeb(webPort, engine.strategies().map(({ key, cfg: c }) => ({
+  key, name: pts(c.theta),
+  snapshot: () => (latest ? engine.snapshot(undefined, key) : null),
+  ledger: () => engine.ledger(key), signals: () => engine.signals(key), outcomes: () => engine.outcomes(key), series: () => engine.chartSeries(),
+})), process.env.LAG_WEB_PASSWORD || null, log, process.env.LAG_NAME || "Lag Bot");
 
 let ui: Instance | null = null;
 let stopping = false;

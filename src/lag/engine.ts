@@ -28,6 +28,8 @@ export type EngineOptions = {
   now?: () => number;
   /** Write the millisecond recorder (events.jsonl, ~2.5 GB/day); signals, ledger and positions are always kept. */
   record?: boolean;
+  /** More strategies on the same feeds, each with its own config, data folder, balance and bets. */
+  variants?: { key: string; cfg: LagConfig; outDir: string }[];
 };
 
 const PUBLISH_EVERY_MS = 250;
@@ -91,21 +93,57 @@ const quant = (a: number[]) => {
   return { n: s.length, p10: q(0.1), p50: q(0.5), p90: q(0.9), max: s[s.length - 1]! };
 };
 
+/** One strategy's book of bets: its config, data folder, decisions, positions and results. */
+class Account {
+  readonly store: LagStore;
+  readonly pending = new Map<string, SignalRecord>();
+  readonly activity: Activity[] = [];
+  /** Signals of earlier runs plus this run's, for the lag check. */
+  readonly signalHistory: SignalOutcome[];
+  readonly lastWinChance = new Map<string, number>();
+  /** Gamma winners by slug, for valuing shadow fills; refreshed when windows settle. */
+  winners: Map<string, Side>;
+  lastDecision: Decision | null = null;
+  lastDecisionMs = 0;
+  readonly counts = { signals: 0, filled: 0, missed: 0, settled: 0, events: 0 };
+
+  constructor(readonly key: string, readonly cfg: LagConfig, readonly outDir: string, record: boolean) {
+    this.store = new LagStore(outDir, record);
+    this.winners = new Map(this.store.outcomeRows().map((o) => [o.slug, o.winner] as const));
+    this.signalHistory = this.store.signalRows<SignalOutcome>();
+    for (const r of this.store.ledgerRows().slice(-10)) this.activity.push(settleActivity(r));
+  }
+
+  /** Settled bets, oldest first. */
+  ledger(): readonly LedgerRow[] {
+    return [...this.store.ledgerRows()].sort((a, b) => a.settledAtMs - b.settledAtMs);
+  }
+
+  /** Start balance plus settled P&L. */
+  balance(): number {
+    return this.cfg.startBalanceUsd + this.store.ledgerRows().reduce((s, r) => s + r.pnlUsd, 0);
+  }
+
+  /** Balance minus what is tied up in unsettled bets. */
+  cash(): number {
+    return this.balance() - this.store.open().reduce((s, p) => s + p.costUsd, 0);
+  }
+}
+
 export class LagEngine {
   private readonly fair = new FairStore();
   private readonly books = new Books();
-  private readonly store: LagStore;
+  private readonly accounts: Account[];
+  /** The first strategy: its config also sets the feed checks and the order delay, and it alone writes the recorder. */
+  private readonly main: Account;
   private readonly bn: BinanceFeed;
   private readonly clob: ClobFeed;
   private readonly rtds: TappedRtds;
   private readonly windows = new Map<number, Win>();
   private readonly assetSide = new Map<string, { start: number; side: Side }>();
   private readonly lastTop = new Map<string, string>();
-  private readonly pending = new Map<string, SignalRecord>();
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
   private intervals: ReturnType<typeof setInterval>[] = [];
-  private lastDecision: Decision | null = null;
-  private lastDecisionMs = 0;
   private lastTicker: { rxMs: number; bid: number; ask: number; mid: number } | null = null;
   private lastSampledRx = 0;
   private lastTrade: { price: number; eventMs: number; tradeMs: number; rxMs: number } | null = null;
@@ -113,33 +151,24 @@ export class LagEngine {
   private rtt: number[] = [];
   /** Per-second Polymarket UP mid and fair value for the live chart: the last SERIES_KEEP seconds. */
   private readonly series: ChartPoint[] = [];
-  /** Gamma winners by slug, for valuing shadow fills; refreshed when windows settle. */
-  private winners = new Map<string, Side>();
-  private readonly lastWinChance = new Map<string, number>();
   private geo: LagSnapshot["geoblock"] = null;
   private lat: LatBucket = { binanceTrade: [], clob: [], chainlinkSpot: [], chainlinkTwap: [] };
   private clockOffsetMs: number | null = null;
   private settling = false;
   /** Tokens of open positions, kept subscribed until their window settles (past the window drop). */
   private held = new Set<string>();
-  private readonly activity: Activity[] = [];
-  /** Signals of earlier runs plus this run's, for the lag check. */
-  private readonly signalHistory: SignalOutcome[];
   private readonly startedAtMs: number;
   private readonly log: (line: string) => void;
   private readonly onSnapshot: ((s: LagSnapshot) => void) | null;
   private readonly now: () => number;
-  readonly counts = { signals: 0, filled: 0, missed: 0, settled: 0, events: 0 };
 
-  constructor(private readonly cfg: LagConfig, private readonly outDir: string, opts: EngineOptions) {
+  constructor(private readonly cfg: LagConfig, outDir: string, opts: EngineOptions) {
     this.log = opts.log;
     this.onSnapshot = opts.onSnapshot ?? null;
     const now = (this.now = opts.now ?? Date.now);
     this.startedAtMs = now();
-    this.store = new LagStore(outDir, opts.record ?? true);
-    this.winners = new Map(this.store.outcomeRows().map((o) => [o.slug, o.winner] as const));
-    this.signalHistory = this.store.signalRows<SignalOutcome>();
-    for (const r of this.store.ledgerRows().slice(-10)) this.activity.push(settleActivity(r));
+    this.main = new Account("main", cfg, outDir, opts.record ?? true);
+    this.accounts = [this.main, ...(opts.variants ?? []).map((v) => new Account(v.key, v.cfg, v.outDir, false))];
     this.bn = new BinanceFeed({ onMsg: (m, rx) => this.onBinance(m, rx), onStatus: (s) => this.status("binance", s) }, now);
     this.clob = new ClobFeed({
       onEvents: (evs, rx) => this.onClob(evs, rx),
@@ -154,8 +183,8 @@ export class LagEngine {
   }
 
   async start(): Promise<void> {
-    const restored = this.store.open().length, awaiting = this.store.awaiting().length;
-    this.log(`restored ${restored} open positions, ${awaiting} windows awaiting resolution, ${this.store.ledgerRows().length} ledger rows`);
+    for (const a of this.accounts)
+      this.log(`${this.tag(a)}restored ${a.store.open().length} open positions, ${a.store.awaiting().length} windows awaiting resolution, ${a.store.ledgerRows().length} ledger rows`);
     try {
       const closes = await binanceCloses1s(600);
       this.fair.seed(closes);
@@ -179,7 +208,7 @@ export class LagEngine {
       setInterval(() => void this.measureClock(), 5 * 60_000),
       setInterval(() => this.logSummary(), SUMMARY_EVERY_MS),
     );
-    for (const r of [...this.store.ledgerRows()].sort((a, b) => a.settledAtMs - b.settledAtMs))
+    for (const r of this.main.ledger())
       this.log(`LEDGER ${new Date(r.settledAtMs).toISOString().slice(0, 16)} ${r.side} cost ${r.costUsd.toFixed(2)} pnl ${r.pnlUsd.toFixed(2)}`);
     this.logSummary();
     if (this.onSnapshot) this.intervals.push(setInterval(() => this.publish(), PUBLISH_EVERY_MS));
@@ -193,21 +222,39 @@ export class LagEngine {
     this.bn.stop();
     this.clob.stop();
     this.rtds.stop();
-    for (const s of this.pending.values()) this.store.appendSignal({ ...s, complete: false });
-    this.pending.clear();
+    for (const a of this.accounts) {
+      for (const s of a.pending.values()) a.store.appendSignal({ ...s, complete: false });
+      a.pending.clear();
+    }
     this.flushLatency();
-    await this.store.close();
+    for (const a of this.accounts) await a.store.close();
   }
 
   private status(feed: string, s: string): void {
     this.event({ k: "conn", feed, rx: this.now(), s });
     this.log(`[${feed}] ${s}`);
-    this.note({ kind: "FEED", atMs: this.now(), feed, text: s });
+    for (const a of this.accounts) this.note(a, { kind: "FEED", atMs: this.now(), feed, text: s });
   }
 
-  private note(a: Activity): void {
-    this.activity.push(a);
-    if (this.activity.length > ACTIVITY_KEEP) this.activity.splice(0, this.activity.length - ACTIVITY_KEEP);
+  /** Log prefix of a strategy; the main one has none, so single-strategy logs read as before. */
+  private tag(a: Account): string {
+    return a === this.main ? "" : `[${a.key}] `;
+  }
+
+  /** Strategy keys and their configs, main first. */
+  strategies(): { key: string; cfg: LagConfig }[] {
+    return this.accounts.map((a) => ({ key: a.key, cfg: a.cfg }));
+  }
+
+  private account(key = "main"): Account {
+    const a = this.accounts.find((x) => x.key === key);
+    if (!a) throw new Error(`no strategy ${key}`);
+    return a;
+  }
+
+  private note(a: Account, act: Activity): void {
+    a.activity.push(act);
+    if (a.activity.length > ACTIVITY_KEEP) a.activity.splice(0, a.activity.length - ACTIVITY_KEEP);
     this.publish();
   }
 
@@ -216,8 +263,8 @@ export class LagEngine {
   }
 
   private event(row: Record<string, unknown>): void {
-    this.counts.events++;
-    this.store.event(row);
+    this.main.counts.events++;
+    this.main.store.event(row);
   }
 
   private later(ms: number, fn: () => void): void {
@@ -234,8 +281,8 @@ export class LagEngine {
   }
 
   /** Paper order delay: this server's measured round trip to the CLOB plus signing, or the fixed setting. */
-  private orderLatencyMs(): number {
-    return orderLatencyMs(this.cfg, this.rtt);
+  private orderLatencyMs(a: Account = this.main): number {
+    return orderLatencyMs(a.cfg, this.rtt);
   }
 
   /** What a real order would pay in network time: one timed request to the CLOB, once a minute. */
@@ -321,83 +368,83 @@ export class LagEngine {
   }
 
   /** Every signal record so far (filled, missed, interrupted), oldest first. */
-  signals(): unknown[] {
-    return this.store.signalRows<unknown>();
+  signals(key?: string): unknown[] {
+    return this.account(key).store.signalRows<unknown>();
   }
 
   /** Gamma winners of every window the bot signalled in, missed ones included. */
-  outcomes(): unknown[] {
-    return this.store.outcomeRows();
+  outcomes(key?: string): unknown[] {
+    return this.account(key).store.outcomeRows();
   }
 
   /** Settled bets, oldest first. */
-  ledger(): readonly LedgerRow[] {
-    return [...this.store.ledgerRows()].sort((a, b) => a.settledAtMs - b.settledAtMs);
+  ledger(key?: string): readonly LedgerRow[] {
+    return this.account(key).ledger();
+  }
+
+  /** Signals, fills, misses and settles of the main strategy. */
+  get counts() {
+    return this.main.counts;
   }
 
   /** Results the sizing rule sees: settled bets, then bets whose window is over and whose market already shows the
    * winner (Polymarket publishes the official result 5-10 minutes later, after the next bet). */
-  private sizingResults(nowMs: number): boolean[] {
-    const settled = this.ledger().map((r) => r.pnlUsd > 0);
+  private sizingResults(a: Account, nowMs: number): boolean[] {
+    const settled = a.ledger().map((r) => r.pnlUsd > 0);
     const ended: (boolean | null)[] = [];
-    for (const p of [...this.store.open()].sort((a, b) => a.openedAtMs - b.openedAtMs)) {
+    for (const p of [...a.store.open()].sort((x, y) => x.openedAtMs - y.openedAtMs)) {
       const now = viewPosition(p, nowMs, this.books.latest(p.tokenId)).winChance;
       // The window's book empties when it ends, so the last price seen while it traded is the market's verdict.
-      if (now != null) this.lastWinChance.set(p.id, now);
-      if (windowEndMs(p.slug) <= nowMs) ended.push(provisionalWon(now ?? this.lastWinChance.get(p.id) ?? null));
+      if (now != null) a.lastWinChance.set(p.id, now);
+      if (windowEndMs(p.slug) <= nowMs) ended.push(provisionalWon(now ?? a.lastWinChance.get(p.id) ?? null));
     }
     const known: boolean[] = [];
     for (const won of ended) { if (won == null) break; known.push(won); }
     return [...settled, ...known];
   }
 
-  /** Start balance plus settled P&L. */
-  private balance(): number {
-    return this.cfg.startBalanceUsd + this.store.ledgerRows().reduce((s, r) => s + r.pnlUsd, 0);
-  }
-
-  /** Balance minus what is tied up in unsettled bets. */
-  private cash(): number {
-    return this.balance() - this.store.open().reduce((s, p) => s + p.costUsd, 0);
-  }
-
   /** Running results and the speed check as log lines, so a headless deploy can be read from its logs alone. */
   private logSummary(): void {
-    const rows = this.store.ledgerRows();
-    const pnl = rows.reduce((s, r) => s + r.pnlUsd, 0), staked = rows.reduce((s, r) => s + r.costUsd, 0);
-    const won = rows.filter((r) => r.pnlUsd > 0).length;
-    const st = ledgerStats(rows, this.cfg.startBalanceUsd);
-    this.log(`RESULTS balance ${this.balance().toFixed(2)} cash ${this.cash().toFixed(2)} settled ${rows.length} won ${won} pnl ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} staked ${staked.toFixed(2)} open ${this.store.open().length} worst ${(st.worstUsd ?? 0).toFixed(2)} longestLosingStreak ${st.longestLosingStreak} maxDrawdown ${st.maxDrawdownUsd.toFixed(2)}`);
-    const winner = new Map(this.store.outcomeRows().map((o) => [o.slug, o.winner] as const));
-    this.log(speedLine(speedSummary(this.store.signalRows<SpeedSignal>(), winner)));
+    for (const a of this.accounts) {
+      const rows = a.store.ledgerRows();
+      const pnl = rows.reduce((s, r) => s + r.pnlUsd, 0), staked = rows.reduce((s, r) => s + r.costUsd, 0);
+      const won = rows.filter((r) => r.pnlUsd > 0).length;
+      const st = ledgerStats(rows, a.cfg.startBalanceUsd);
+      this.log(`${this.tag(a)}RESULTS balance ${a.balance().toFixed(2)} cash ${a.cash().toFixed(2)} settled ${rows.length} won ${won} pnl ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} staked ${staked.toFixed(2)} open ${a.store.open().length} worst ${(st.worstUsd ?? 0).toFixed(2)} longestLosingStreak ${st.longestLosingStreak} maxDrawdown ${st.maxDrawdownUsd.toFixed(2)}`);
+      const winner = new Map(a.store.outcomeRows().map((o) => [o.slug, o.winner] as const));
+      this.log(this.tag(a) + speedLine(speedSummary(a.store.signalRows<SpeedSignal>(), winner)));
+    }
   }
 
   private evaluate(nowMs: number): void {
     const w = this.current(nowMs);
     if (!w?.info) return;
-    const d = decide({
-      nowMs, window: { slug: w.info.slug, endMs: w.info.endMs }, beat: w.beat?.beat ?? null, store: this.fair,
-      up: this.books.latest(w.info.up), down: this.books.latest(w.info.down), entered: this.store.entered(w.info.slug),
-    }, this.cfg);
-    this.lastDecision = d;
-    this.lastDecisionMs = nowMs;
-    if (d.kind === "signal") this.fire(d, w, w.info, nowMs);
+    for (const a of this.accounts) {
+      const d = decide({
+        nowMs, window: { slug: w.info.slug, endMs: w.info.endMs }, beat: w.beat?.beat ?? null, store: this.fair,
+        up: this.books.latest(w.info.up), down: this.books.latest(w.info.down), entered: a.store.entered(w.info.slug),
+      }, a.cfg);
+      a.lastDecision = d;
+      a.lastDecisionMs = nowMs;
+      if (d.kind === "signal") this.fire(a, d, w, w.info, nowMs);
+    }
   }
 
-  private fire(d: Extract<Decision, { kind: "signal" }>, w: Win, info: WindowInfo, nowMs: number): void {
-    this.store.enter(info.slug);
-    const id = `${info.slug}#${this.store.entered(info.slug)}`;
+  private fire(a: Account, d: Extract<Decision, { kind: "signal" }>, w: Win, info: WindowInfo, nowMs: number): void {
+    const cfg = a.cfg, tag = this.tag(a);
+    a.store.enter(info.slug);
+    const id = `${info.slug}#${a.store.entered(info.slug)}`;
     const tokenId = d.side === "UP" ? info.up : info.down;
     const tick = this.books.tick(tokenId);
-    const limit = limitPrice(d.decisionAsk, this.cfg.slippage, tick);
+    const limit = limitPrice(d.decisionAsk, cfg.slippage, tick);
     const feeRate = info.feeRate ?? TAKER_FEE_RATE;
     const upState = this.books.latest(info.up), downState = this.books.latest(info.down);
     const ownState = d.side === "UP" ? upState : downState;
     const withRx = (s: BookState | null) => ({ ...topOf(s), rxMs: s?.rxMs ?? null });
     const cl = this.fair.latestChainlink(nowMs);
-    const pct = stakePctFor(this.cfg, this.sizingResults(nowMs));
-    const stake = stakeFor({ ...this.cfg, stakePct: pct }, this.balance(), this.cash());
-    const latency = this.orderLatencyMs();
+    const pct = stakePctFor(cfg, this.sizingResults(a, nowMs));
+    const stake = stakeFor({ ...cfg, stakePct: pct }, a.balance(), a.cash());
+    const latency = this.orderLatencyMs(a);
     const sig: SignalRecord = {
       id, slug: info.slug, side: d.side, decidedAtMs: nowMs, secondsLeft: d.fair.secondsLeft, gap: d.gap, fair: d.fair,
       beatSource: w.beat!.source, upMid: d.upMid, book: { UP: withRx(upState), DOWN: withRx(downState) },
@@ -407,12 +454,12 @@ export class LagEngine {
         bookMs: ownState ? nowMs - ownState.rxMs : null,
       },
       shadow: {}, followUpMid: {},
-      ...(this.cfg.site ? { site: this.cfg.site } : {}),
+      ...(cfg.site ? { site: cfg.site } : {}),
     };
-    this.pending.set(id, sig);
-    this.counts.signals++;
-    this.log(`SIGNAL ${id} ${d.side} left=${d.fair.secondsLeft.toFixed(1)}s fair=${d.fair.fair.toFixed(3)} upMid=${d.upMid.toFixed(3)} gap=${fmtSigned(d.gap)} ask=${d.decisionAsk} limit=${limit}`);
-    this.note({ kind: "SIGNAL", atMs: nowMs, id, side: d.side, gap: d.gap, ask: d.decisionAsk, limit });
+    a.pending.set(id, sig);
+    a.counts.signals++;
+    this.log(`${tag}SIGNAL ${id} ${d.side} left=${d.fair.secondsLeft.toFixed(1)}s fair=${d.fair.fair.toFixed(3)} upMid=${d.upMid.toFixed(3)} gap=${fmtSigned(d.gap)} ask=${d.decisionAsk} limit=${limit}`);
+    this.note(a, { kind: "SIGNAL", atMs: nowMs, id, side: d.side, gap: d.gap, ask: d.decisionAsk, limit });
 
     const priceAt = (delayMs: number) => {
       const arrivalMs = nowMs + delayMs;
@@ -423,20 +470,20 @@ export class LagEngine {
       const r = priceAt(latency);
       sig.fill = r;
       if (r.fill.status === "FILLED") {
-        this.counts.filled++;
-        this.store.addPosition({
+        a.counts.filled++;
+        a.store.addPosition({
           id, slug: info.slug, side: d.side, tokenId, shares: r.fill.shares, avgPrice: r.fill.avgPrice, costUsd: r.fill.costUsd,
-          feeUsd: r.fill.feeUsd, openedAtMs: r.arrivalMs, signalId: id, ...(this.cfg.site ? { site: this.cfg.site } : {}),
+          feeUsd: r.fill.feeUsd, openedAtMs: r.arrivalMs, signalId: id, ...(cfg.site ? { site: cfg.site } : {}),
         });
-        this.log(`FILL ${id} ${d.side} ${r.fill.shares} @ ${r.fill.avgPrice.toFixed(4)} cost $${r.fill.costUsd.toFixed(2)}${r.fill.partial ? " (partial)" : ""} arrival ask=${r.book.ask}`);
-        this.note({
+        this.log(`${tag}FILL ${id} ${d.side} ${r.fill.shares} @ ${r.fill.avgPrice.toFixed(4)} cost $${r.fill.costUsd.toFixed(2)}${r.fill.partial ? " (partial)" : ""} arrival ask=${r.book.ask}`);
+        this.note(a, {
           kind: "FILLED", atMs: r.arrivalMs, id, side: d.side, shares: r.fill.shares, avgPrice: r.fill.avgPrice, costUsd: r.fill.costUsd,
           partial: r.fill.partial,
         });
       } else {
-        this.counts.missed++;
-        this.log(`MISSED ${id} ${d.side} ${r.fill.reason} arrival bid/ask=${r.book.bid}/${r.book.ask} limit=${limit}`);
-        this.note({
+        a.counts.missed++;
+        this.log(`${tag}MISSED ${id} ${d.side} ${r.fill.reason} arrival bid/ask=${r.book.bid}/${r.book.ask} limit=${limit}`);
+        this.note(a, {
           kind: "MISSED", atMs: r.arrivalMs, id, side: d.side, reason: r.fill.reason, decisionAsk: d.decisionAsk, arrivalAsk: r.book.ask, limit,
         });
       }
@@ -446,9 +493,9 @@ export class LagEngine {
       sig.followUpMid[`${k}`] = midOf(this.books.at(info.up, nowMs + k * 1000));
     });
     this.later(nowMs + 30_000 + 20 - this.now(), () => {
-      this.pending.delete(id);
-      this.signalHistory.push(sig);
-      this.store.appendSignal({ ...sig, complete: true });
+      a.pending.delete(id);
+      a.signalHistory.push(sig);
+      a.store.appendSignal({ ...sig, complete: true });
     });
   }
 
@@ -457,7 +504,7 @@ export class LagEngine {
     const cur = windowStartSec(nowMs);
     this.ensureWindow(cur, nowMs);
     if ((cur + 300) * 1000 - nowMs <= SUBSCRIBE_AHEAD_MS) this.ensureWindow(cur + 300, nowMs);
-    const held = new Set(this.store.open().map((p) => p.tokenId));
+    const held = new Set(this.accounts.flatMap((a) => a.store.open().map((p) => p.tokenId)));
     for (const [start, w] of this.windows) {
       if ((start + 300) * 1000 + DROP_AFTER_END_MS > nowMs) continue;
       if (w.info) this.drop([w.info.up, w.info.down].filter((id) => !held.has(id)));
@@ -541,49 +588,49 @@ export class LagEngine {
     if (this.settling) return;
     this.settling = true;
     try {
-      const rows = await settleDue(this.store, this.now(), async (slug) => {
-        const i = await fetchWindow(Number(slug.split("-").pop()));
-        return i.winner ? { slug, winner: i.winner, priceToBeat: i.priceToBeat, finalPrice: i.finalPrice } : null;
-      });
-      for (const r of rows) this.logSettle(r);
-      this.winners = new Map(this.store.outcomeRows().map((o) => [o.slug, o.winner] as const));
+      for (const a of this.accounts) {
+        const rows = await settleDue(a.store, this.now(), async (slug) => {
+          const i = await fetchWindow(Number(slug.split("-").pop()));
+          return i.winner ? { slug, winner: i.winner, priceToBeat: i.priceToBeat, finalPrice: i.finalPrice } : null;
+        });
+        for (const r of rows) this.logSettle(a, r);
+        a.winners = new Map(a.store.outcomeRows().map((o) => [o.slug, o.winner] as const));
+      }
     } finally {
       this.settling = false;
     }
   }
 
-  private logSettle(r: LedgerRow): void {
-    this.counts.settled++;
-    this.log(`SETTLE ${r.id} ${r.side} winner=${r.winner} ${r.shares} sh @ ${r.avgPrice.toFixed(4)} pnl ${fmtSigned(r.pnlUsd, 2)} (${fmtSigned(r.pnlPerShare, 4)}/sh) total ${fmtSigned(this.totalPnl(), 2)}`);
-    this.note(settleActivity(r));
+  private logSettle(a: Account, r: LedgerRow): void {
+    a.counts.settled++;
+    this.log(`${this.tag(a)}SETTLE ${r.id} ${r.side} winner=${r.winner} ${r.shares} sh @ ${r.avgPrice.toFixed(4)} pnl ${fmtSigned(r.pnlUsd, 2)} (${fmtSigned(r.pnlPerShare, 4)}/sh) total ${fmtSigned(a.balance() - a.cfg.startBalanceUsd, 2)}`);
+    this.note(a, settleActivity(r));
   }
 
-  private totalPnl(): number {
-    return this.store.ledgerRows().reduce((s, r) => s + r.pnlUsd, 0);
-  }
-
-  snapshot(nowMs = this.now()): LagSnapshot {
+  /** The live view of one strategy (the main one by default); feeds, window prices and speed are shared. */
+  snapshot(nowMs = this.now(), key?: string): LagSnapshot {
+    const a = this.account(key);
     const w = this.windows.get(windowStartSec(nowMs)) ?? null;
     const cl = this.fair.latestChainlink(nowMs);
     return {
       atMs: nowMs,
       startedAtMs: this.startedAtMs,
-      outDir: this.outDir,
-      cfg: this.cfg,
+      outDir: a.outDir,
+      cfg: a.cfg,
       feeds: feedsOf({
         binance: this.lastTicker ? nowMs - this.lastTicker.rxMs : null,
         chainlink: cl ? nowMs - cl.tsMs : null,
         book: this.lastClobRx ? nowMs - this.lastClobRx : null,
       }, this.cfg),
-      window: w && this.windowView(w, nowMs, cl?.value ?? null),
-      positions: this.store.open().map((p) => withVerdict(viewPosition(p, nowMs, this.books.latest(p.tokenId)), this.lastWinChance.get(p.id) ?? null)),
-      results: summarizeLedger(this.store.ledgerRows(), this.cfg.startBalanceUsd),
-      lagCheck: lagCheckOf([...this.signalHistory, ...this.pending.values()], this.orderLatencyMs(), this.winners),
-      activity: [...this.activity],
-      counts: { signals: this.counts.signals, filled: this.counts.filled, missed: this.counts.missed, settled: this.counts.settled },
+      window: w && this.windowView(a, w, nowMs, cl?.value ?? null),
+      positions: a.store.open().map((p) => withVerdict(viewPosition(p, nowMs, this.books.latest(p.tokenId)), a.lastWinChance.get(p.id) ?? null)),
+      results: summarizeLedger(a.store.ledgerRows(), a.cfg.startBalanceUsd),
+      lagCheck: lagCheckOf([...a.signalHistory, ...a.pending.values()], this.orderLatencyMs(a), a.winners),
+      activity: [...a.activity],
+      counts: { signals: a.counts.signals, filled: a.counts.filled, missed: a.counts.missed, settled: a.counts.settled },
       geoblock: this.geo,
-      orderLatencyMs: this.orderLatencyMs(),
-      nextStakePct: stakePctFor(this.cfg, this.sizingResults(nowMs)),
+      orderLatencyMs: this.orderLatencyMs(a),
+      nextStakePct: stakePctFor(a.cfg, this.sizingResults(a, nowMs)),
       orderRttMs: this.rtt.length ? (() => {
         const s = [...this.rtt].sort((a, b) => a - b);
         return { p50: s[Math.floor(s.length / 2)]!, p90: s[Math.min(s.length - 1, Math.floor(s.length * 0.9))]!, n: s.length };
@@ -591,9 +638,9 @@ export class LagEngine {
     };
   }
 
-  private windowView(w: Win, nowMs: number, chainlink: number | null): WindowView {
+  private windowView(a: Account, w: Win, nowMs: number, chainlink: number | null): WindowView {
     // Decisions run on Binance ticks; one older than 2s (Binance silent, or a new window) is not shown as current.
-    const d = this.lastDecision && this.lastDecisionMs > nowMs - 2_000 ? this.lastDecision : null;
+    const d = a.lastDecision && a.lastDecisionMs > nowMs - 2_000 ? a.lastDecision : null;
     const fair = d?.fair ?? null;
     const upMid = midOf(w.info ? this.books.latest(w.info.up) : null);
     return {
