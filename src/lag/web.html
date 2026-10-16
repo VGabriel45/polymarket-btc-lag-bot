@@ -36,6 +36,9 @@
   .tab[aria-selected="true"] { background: var(--deck-2); border-color: var(--pm); box-shadow: inset 0 0 0 1px var(--pm); }
   .tab .n { font-weight: 600; font-size: 15px; }
   .tab .m { color: var(--fog); font-size: 13px; }
+  .ranges { display: flex; gap: 4px; background: #111a29; border: 1px solid var(--rule); border-radius: 10px; padding: 3px; }
+  .range { font: inherit; font-size: 13px; color: var(--fog); background: none; border: 0; border-radius: 7px; padding: 3px 10px; cursor: pointer; }
+  .range[aria-pressed="true"] { background: var(--deck-2); color: var(--paper); box-shadow: inset 0 0 0 1px var(--rule); }
   .banner { background: #3a1a1d; border: 1px solid var(--down); color: #ffd6d2; padding: 10px 14px; border-radius: 12px; margin-bottom: 14px; }
 
   .panel { background: var(--deck); border: 1px solid var(--rule); border-radius: 14px; padding: 16px 18px; min-width: 0; }
@@ -371,28 +374,44 @@ function Settled({ list, start, pnl }) {
 }
 
 // Every settled bet as a dot: how big the gap was when the bot bet, won (green) or lost (red), against the trigger.
+const GAP_RANGES = [{ label: "1h", secs: 3600 }, { label: "6h", secs: 6 * 3600 }, { label: "24h", secs: 86400 }, { label: "All", secs: 0 }];
+
 function GapAtBet({ equity, theta }) {
-  const pts = (equity ?? []).filter((e) => e.gap != null);
-  if (!pts.length) return html`<section className="panel"><h2>Gap when each bet was placed</h2><div className="empty">No settled bets with a recorded gap yet.</div></section>`;
-  const W = 1000, H = 230, L = 46, R = 10, T = 12, B = 26;
-  const top = Math.max(30, Math.ceil(Math.max(...pts.map((p) => Math.abs(p.gap) * 100)) / 5) * 5);
-  const x = (i) => L + (pts.length === 1 ? (W - L - R) / 2 : (i / (pts.length - 1)) * (W - L - R));
-  const y = (v) => T + (1 - v / top) * (H - T - B);
+  const [range, setRange] = useState(6 * 3600);
+  const all = (equity ?? []).filter((e) => e.gap != null).map((e) => ({ ...e, t: e.placedT ?? e.t })).sort((a, b) => a.t - b.t);
+  const nowSec = Date.now() / 1000;
+  const from = range ? nowSec - range : (all[0]?.t ?? nowSec) - 60;
+  const to = range ? nowSec : Math.max(nowSec, (all[all.length - 1]?.t ?? nowSec) + 60);
+  const pts = all.filter((p) => p.t >= from);
   const trig = theta * 100;
-  const ticks = [0, 10, 20, 30, 40, 50].filter((v) => v <= top);
-  const bands = [[0, 2, "Up to 2 pts over the trigger"], [2, 5, "2 to 5 pts over"], [5, 999, "More than 5 pts over"]].map(([lo, hi, label]) => {
-    const rs = pts.filter((p) => { const over = Math.abs(p.gap) * 100 - trig; return over >= lo && over < hi; });
+  const W = 1000, H = 240, L = 46, R = 12, T = 14, B = 28;
+  const lo = Math.max(0, Math.floor(trig) - 2);
+  const hi = Math.max(trig + 8, Math.ceil(Math.max(trig, ...pts.map((p) => Math.abs(p.gap) * 100)) + 1));
+  const x = (t) => L + ((t - from) / Math.max(1, to - from)) * (W - L - R);
+  const y = (v) => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
+  const step = hi - lo > 16 ? 5 : 2;
+  const yTicks = [];
+  for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) yTicks.push(v);
+  const long = to - from > 86400;
+  const xTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => from + f * (to - from));
+  const xLabel = (t) => new Date(t * 1000).toLocaleString("en-GB", long ? { weekday: "short", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
+  const bands = [[0, 2, "Up to 2 pts over the trigger"], [2, 5, "2 to 5 pts over"], [5, 999, "More than 5 pts over"]].map(([a, b, label]) => {
+    const rs = pts.filter((p) => { const over = Math.abs(p.gap) * 100 - trig; return over >= a && over < b; });
     return { label, n: rs.length, won: rs.filter((p) => p.won).length, ps: rs.length ? rs.reduce((s, p) => s + p.perShare, 0) / rs.length : null };
   });
-  return html`<section className="panel" style=${{ marginBottom: 14 }}><h2>Gap when each bet was placed</h2>
-    <p className="sub">Each dot is one settled bet, oldest on the left: green won, red lost. The dashed line is this strategy's trigger. The bot bets on the first price update where the gap crosses it, so most dots sit just above it.</p>
+  return html`<section className="panel" style=${{ marginBottom: 14 }}>
+    <div className="win-head"><h2>Gap when each bet was placed</h2>
+      <div className="ranges" role="group" aria-label="Time range">${GAP_RANGES.map((r) => html`<button key=${r.label} className="range" aria-pressed=${range === r.secs} onClick=${() => setRange(r.secs)}>${r.label}</button>`)}</div>
+    </div>
+    <p className="sub">Each dot is one settled bet at the time it was placed: green won, red lost. The dashed line is this strategy's trigger. The bot bets on the first price update where the gap crosses it, so most dots sit just above it.</p>
+    ${!pts.length ? html`<div className="empty">No settled bets in this time range.</div>` : html`
     <svg viewBox=${`0 0 ${W} ${H}`} style=${{ width: "100%", height: "auto", display: "block" }} role="img" aria-label="Gap at each bet">
-      ${ticks.map((v) => html`<g key=${v}><line x1=${L} x2=${W - R} y1=${y(v)} y2=${y(v)} stroke="#1c283d" /><text x=${L - 8} y=${y(v) + 4} fill="#8494ad" font-size="12" text-anchor="end">${v}</text></g>`)}
+      ${yTicks.map((v) => html`<g key=${v}><line x1=${L} x2=${W - R} y1=${y(v)} y2=${y(v)} stroke="#1c283d" /><text x=${L - 8} y=${y(v) + 4} fill="#8494ad" font-size="12" text-anchor="end">${v}</text></g>`)}
       <line x1=${L} x2=${W - R} y1=${y(trig)} y2=${y(trig)} stroke="#f3b44a" stroke-dasharray="6 5" />
-      <text x=${W - R} y=${y(trig) - 6} fill="#f3b44a" font-size="12" text-anchor="end">trigger ${trig.toFixed(0)} pts</text>
-      ${pts.map((p, i) => html`<circle key=${i} cx=${x(i)} cy=${y(Math.abs(p.gap) * 100)} r="4" fill=${p.won ? "#43d3a0" : "#f07468"} fill-opacity="0.8"><title>${`${p.side} ${(Math.abs(p.gap) * 100).toFixed(1)} pts, ${p.won ? "won" : "lost"} ${cents(p.perShare)}/share`}</title></circle>`)}
-      <text x=${L} y=${H - 6} fill="#8494ad" font-size="12">oldest</text><text x=${W - R} y=${H - 6} fill="#8494ad" font-size="12" text-anchor="end">newest</text>
-    </svg>
+      <text x=${L + 6} y=${y(trig) + 16} fill="#f3b44a" font-size="12">trigger ${trig.toFixed(0)} pts</text>
+      ${xTicks.map((t, i) => html`<text key=${i} x=${x(t)} y=${H - 6} fill="#8494ad" font-size="12" text-anchor=${i === 0 ? "start" : i === 4 ? "end" : "middle"}>${xLabel(t)}</text>`)}
+      ${pts.map((p, i) => html`<circle key=${i} cx=${x(p.t)} cy=${y(Math.abs(p.gap) * 100)} r=${pts.length > 150 ? 3.5 : 5} fill=${p.won ? "#43d3a0" : "#f07468"} fill-opacity="0.85"><title>${`${xLabel(p.t)} ${p.side} ${(Math.abs(p.gap) * 100).toFixed(1)} pts, ${p.won ? "won" : "lost"} ${cents(p.perShare)}/share`}</title></circle>`)}
+    </svg>`}
     <div className="scroll" style=${{ marginTop: 10 }}><table>
       <thead><tr><th>Gap when it bet</th><th className="r">Bets</th><th className="r">Won</th><th className="r">Profit per share</th></tr></thead>
       <tbody>${bands.map((b) => html`<tr key=${b.label}><td>${b.label}</td><td className="r">${b.n}</td><td className="r">${b.n ? pct(b.won / b.n) : "—"}</td>
