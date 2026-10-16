@@ -103,14 +103,14 @@ test("restart: the first snapshot shows persisted open bets, ledger results, pas
   near(snap.lagCheck.moves[0]!.mean, 0.02, "+1s toward DOWN");
   near(snap.lagCheck.moves[1]!.mean, 0.1, "+5s toward DOWN");
   assert.deepEqual(snap.lagCheck.moves[2], { sec: 10, n: 0, mean: null });
-  assert.deepEqual(snap.lagCheck.fills.map((f) => [f.label, f.priced, f.filled]),
-    [["250ms", 1, 1], ["100ms", 0, 0], ["150ms", 0, 0], ["250ms", 0, 0], ["500ms", 0, 0], ["1s", 1, 0], ["3s", 1, 1]]);
-  near(snap.lagCheck.fills[0]!.avgOverAsk, 0.01);
-  near(snap.lagCheck.fills[6]!.avgOverAsk, 0.04);
-  // The signal's window settled DOWN, so its fills are valued: won $1 a share minus cost per share.
-  assert.deepEqual([snap.lagCheck.fills[0]!.resolved, snap.lagCheck.fills[5]!.resolved, snap.lagCheck.fills[6]!.resolved], [1, 0, 1]);
-  near(snap.lagCheck.fills[0]!.pnlPerShare, 1 - 4.3 / 10);
-  near(snap.lagCheck.fills[6]!.pnlPerShare, 1 - 4.6 / 10);
+  // This signal predates the 100-500ms delays, so it counts in the long-run line but not in the same-signal rows.
+  assert.equal(snap.lagCheck.common, 0);
+  assert.deepEqual([snap.lagCheck.allActual.label, snap.lagCheck.allActual.priced, snap.lagCheck.allActual.filled], ["250ms", 1, 1]);
+  near(snap.lagCheck.allActual.avgOverAsk, 0.01);
+  // Its window settled DOWN, so the actual fill is valued: won $1 a share minus cost per share.
+  assert.equal(snap.lagCheck.allActual.resolved, 1);
+  near(snap.lagCheck.allActual.pnlPerShare, 1 - 4.3 / 10);
+  assert.ok(snap.lagCheck.fills.every((f) => f.priced === 0));
   assert.deepEqual(snap.feeds.binance, { ageMs: null, state: "down" });
 });
 
@@ -137,4 +137,19 @@ test("withVerdict: closed-book bets show likely won/lost and its P&L from the la
   assert.deepEqual([withVerdict(base, 0.02).likely, withVerdict(base, 0.02).likelyPnlUsd], ["lost", -80]);
   assert.deepEqual([withVerdict(base, 0.5).likely, withVerdict(base, 0.5).likelyPnlUsd], [null, 200 * 0.5 - 80]);
   assert.deepEqual([withVerdict(base, null).likely, withVerdict(base, null).likelyPnlUsd], [null, null]);
+});
+
+test("lagCheckOf: every delay row is measured on the same signals; the long-run line covers all of them", async () => {
+  const { lagCheckOf, SHADOW_LABELS } = await import("../src/lag/snapshot.js");
+  const filled = (price: number) => ({ fill: { status: "FILLED" as const, shares: 10, avgPrice: price, costUsd: price * 10, feeUsd: 0, partial: false, levels: [] } });
+  const full = Object.fromEntries(SHADOW_LABELS.map(([k]) => [k, filled(0.5)]));
+  const sig = (slug: string, shadow: Record<string, ReturnType<typeof filled>>) =>
+    ({ slug, side: "UP" as const, upMid: 0.5, decisionAsk: 0.5, followUpMid: {}, fill: filled(0.5), shadow });
+  const winners = new Map([["new", "UP"], ["old", "DOWN"]] as const);
+  const l = lagCheckOf([sig("old", { 1000: filled(0.5), 3000: filled(0.5) }), sig("new", full)], 60, winners);
+  assert.equal(l.common, 1);
+  assert.deepEqual([l.allActual.priced, l.allActual.resolved], [2, 2]);
+  near(l.allActual.pnlPerShare, ((1 - 0.5) + (0 - 0.5)) / 2);
+  assert.ok(l.fills.every((f) => f.priced === 1 && f.resolved === 1));
+  near(l.fills[0]!.pnlPerShare, 0.5);
 });

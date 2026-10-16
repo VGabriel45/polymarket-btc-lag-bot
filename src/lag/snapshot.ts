@@ -97,7 +97,15 @@ export type FillStat = {
   resolved: number; pnlPerShare: number | null;
 };
 export type MoveStat = { sec: number; n: number; mean: number | null };
-export type LagCheck = { signals: number; moves: MoveStat[]; fills: FillStat[] };
+export type LagCheck = {
+  signals: number;
+  moves: MoveStat[];
+  /** Actual fills over every signal (the long-run result). */
+  allActual: FillStat;
+  /** Signals with every shadow delay recorded; all rows of fills are measured on exactly these. */
+  common: number;
+  fills: FillStat[];
+};
 
 export type LagSnapshot = {
   atMs: number;
@@ -191,8 +199,8 @@ export function lagCheckOf(signals: readonly SignalOutcome[], latencyMs: number,
     });
     return { sec, n: d.length, mean: mean(d) };
   });
-  const stat = (label: string, get: (s: SignalOutcome) => { fill: FillResult } | undefined): FillStat => {
-    const priced = signals.filter((s) => get(s));
+  const stat = (set: readonly SignalOutcome[], label: string, get: (s: SignalOutcome) => { fill: FillResult } | undefined): FillStat => {
+    const priced = set.filter((s) => get(s));
     const over = priced.flatMap((s) => {
       const f = get(s)!.fill;
       return f.status === "FILLED" ? [f.avgPrice - s.decisionAsk] : [];
@@ -203,12 +211,17 @@ export function lagCheckOf(signals: readonly SignalOutcome[], latencyMs: number,
     });
     return { label, priced: priced.length, filled: over.length, avgOverAsk: mean(over), resolved: pnl.length, pnlPerShare: mean(pnl) };
   };
+  const actualLabel = latencyMs < 1000 ? `${latencyMs}ms` : `${latencyMs / 1000}s`;
+  // Compare delays only on signals that have all of them, so a newer delay is never judged on a different stretch.
+  const common = signals.filter((s) => s.fill && SHADOW_LABELS.every(([key]) => s.shadow[key]));
   return {
     signals: signals.length,
     moves,
+    allActual: stat(signals, actualLabel, (s) => s.fill),
+    common: common.length,
     fills: [
-      stat(latencyMs < 1000 ? `${latencyMs}ms` : `${latencyMs / 1000}s`, (s) => s.fill),
-      ...SHADOW_LABELS.map(([key, label]) => stat(label, (s) => s.shadow[key])),
+      stat(common, actualLabel, (s) => s.fill),
+      ...SHADOW_LABELS.map(([key, label]) => stat(common, label, (s) => s.shadow[key])),
     ],
   };
 }
