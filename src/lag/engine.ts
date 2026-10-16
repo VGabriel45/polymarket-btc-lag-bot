@@ -38,7 +38,7 @@ const SAMPLE_EVERY_MS = 100;
 const SUBSCRIBE_AHEAD_MS = 20_000;
 const DROP_AFTER_END_MS = 40_000;
 const SETTLE_EVERY_MS = 15_000;
-const SHADOW_MS = [1_000, 3_000] as const;
+const SHADOW_MS = [100, 150, 250, 500, 1_000, 3_000] as const;
 const FOLLOW_SEC = [1, 2, 3, 5, 10, 30] as const;
 
 type Win = {
@@ -103,6 +103,8 @@ export class LagEngine {
   private lastTrade: { price: number; eventMs: number; tradeMs: number; rxMs: number } | null = null;
   private lastClobRx = 0;
   private rtt: number[] = [];
+  /** Gamma winners by slug, for valuing shadow fills; refreshed when windows settle. */
+  private winners = new Map<string, Side>();
   private readonly lastWinChance = new Map<string, number>();
   private geo: LagSnapshot["geoblock"] = null;
   private lat: LatBucket = { binanceTrade: [], clob: [], chainlinkSpot: [], chainlinkTwap: [] };
@@ -125,6 +127,7 @@ export class LagEngine {
     const now = (this.now = opts.now ?? Date.now);
     this.startedAtMs = now();
     this.store = new LagStore(outDir, opts.record ?? true);
+    this.winners = new Map(this.store.outcomeRows().map((o) => [o.slug, o.winner] as const));
     this.signalHistory = this.store.signalRows<SignalOutcome>();
     for (const r of this.store.ledgerRows().slice(-10)) this.activity.push(settleActivity(r));
     this.bn = new BinanceFeed({ onMsg: (m, rx) => this.onBinance(m, rx), onStatus: (s) => this.status("binance", s) }, now);
@@ -515,6 +518,7 @@ export class LagEngine {
         return i.winner ? { slug, winner: i.winner, priceToBeat: i.priceToBeat, finalPrice: i.finalPrice } : null;
       });
       for (const r of rows) this.logSettle(r);
+      this.winners = new Map(this.store.outcomeRows().map((o) => [o.slug, o.winner] as const));
     } finally {
       this.settling = false;
     }
@@ -546,7 +550,7 @@ export class LagEngine {
       window: w && this.windowView(w, nowMs, cl?.value ?? null),
       positions: this.store.open().map((p) => withVerdict(viewPosition(p, nowMs, this.books.latest(p.tokenId)), this.lastWinChance.get(p.id) ?? null)),
       results: summarizeLedger(this.store.ledgerRows(), this.cfg.startBalanceUsd),
-      lagCheck: lagCheckOf([...this.signalHistory, ...this.pending.values()], this.orderLatencyMs()),
+      lagCheck: lagCheckOf([...this.signalHistory, ...this.pending.values()], this.orderLatencyMs(), this.winners),
       activity: [...this.activity],
       counts: { signals: this.counts.signals, filled: this.counts.filled, missed: this.counts.missed, settled: this.counts.settled },
       geoblock: this.geo,

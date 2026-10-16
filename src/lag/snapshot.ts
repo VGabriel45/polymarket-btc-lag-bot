@@ -82,6 +82,7 @@ export type Activity =
 
 /** The parts of a signal record the lag check reads (live records and signals.jsonl rows share this shape). */
 export type SignalOutcome = {
+  slug: string;
   side: Side;
   upMid: number;
   decisionAsk: number;
@@ -90,7 +91,11 @@ export type SignalOutcome = {
   shadow: Record<string, { fill: FillResult }>;
 };
 
-export type FillStat = { label: string; priced: number; filled: number; avgOverAsk: number | null };
+export type FillStat = {
+  label: string; priced: number; filled: number; avgOverAsk: number | null;
+  /** Fills at this delay whose window has a known winner, and their mean P&L per share held to settlement. */
+  resolved: number; pnlPerShare: number | null;
+};
 export type MoveStat = { sec: number; n: number; mean: number | null };
 export type LagCheck = { signals: number; moves: MoveStat[]; fills: FillStat[] };
 
@@ -174,7 +179,10 @@ export function summarizeLedger(rows: readonly LedgerRow[], startBalanceUsd = 0)
 const LAG_MOVE_SEC = [1, 5, 10];
 
 /** Mean UP-mid move toward the signal's side k seconds later, and each latency's fill rate and price over the decision ask. */
-export function lagCheckOf(signals: readonly SignalOutcome[], latencyMs: number): LagCheck {
+/** Shadow fill delays recorded per signal (ms key, label); they only measure, they never trade. */
+export const SHADOW_LABELS: ReadonlyArray<[string, string]> = [["100", "100ms"], ["150", "150ms"], ["250", "250ms"], ["500", "500ms"], ["1000", "1s"], ["3000", "3s"]];
+
+export function lagCheckOf(signals: readonly SignalOutcome[], latencyMs: number, winners: ReadonlyMap<string, Side> = new Map()): LagCheck {
   const mean = (a: number[]) => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : null);
   const moves = LAG_MOVE_SEC.map((sec) => {
     const d = signals.flatMap((s) => {
@@ -189,15 +197,18 @@ export function lagCheckOf(signals: readonly SignalOutcome[], latencyMs: number)
       const f = get(s)!.fill;
       return f.status === "FILLED" ? [f.avgPrice - s.decisionAsk] : [];
     });
-    return { label, priced: priced.length, filled: over.length, avgOverAsk: mean(over) };
+    const pnl = priced.flatMap((s) => {
+      const f = get(s)!.fill, w = winners.get(s.slug);
+      return f.status === "FILLED" && w && f.shares > 0 ? [(s.side === w ? 1 : 0) - f.costUsd / f.shares] : [];
+    });
+    return { label, priced: priced.length, filled: over.length, avgOverAsk: mean(over), resolved: pnl.length, pnlPerShare: mean(pnl) };
   };
   return {
     signals: signals.length,
     moves,
     fills: [
       stat(latencyMs < 1000 ? `${latencyMs}ms` : `${latencyMs / 1000}s`, (s) => s.fill),
-      stat("1s", (s) => s.shadow["1000"]),
-      stat("3s", (s) => s.shadow["3000"]),
+      ...SHADOW_LABELS.map(([key, label]) => stat(label, (s) => s.shadow[key])),
     ],
   };
 }

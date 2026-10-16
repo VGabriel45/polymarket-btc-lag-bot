@@ -85,7 +85,7 @@ test("restart: the first snapshot shows persisted open bets, ledger results, pas
   s.enter(SLUG);
   s.addPosition(pos);
   s.appendSignal({
-    side: "DOWN", upMid: 0.6, decisionAsk: 0.41, followUpMid: { 1: 0.58, 5: 0.5, 10: null },
+    slug: old, side: "DOWN", upMid: 0.6, decisionAsk: 0.41, followUpMid: { 1: 0.58, 5: 0.5, 10: null },
     fill: { fill: { status: "FILLED", shares: 10, avgPrice: 0.42, costUsd: 4.3, feeUsd: 0.1, partial: false, levels: [] } },
     shadow: {
       1000: { fill: { status: "MISSED", reason: "NO_ASK_AT_LIMIT" } },
@@ -103,9 +103,14 @@ test("restart: the first snapshot shows persisted open bets, ledger results, pas
   near(snap.lagCheck.moves[0]!.mean, 0.02, "+1s toward DOWN");
   near(snap.lagCheck.moves[1]!.mean, 0.1, "+5s toward DOWN");
   assert.deepEqual(snap.lagCheck.moves[2], { sec: 10, n: 0, mean: null });
-  assert.deepEqual(snap.lagCheck.fills.map((f) => [f.label, f.priced, f.filled]), [["250ms", 1, 1], ["1s", 1, 0], ["3s", 1, 1]]);
+  assert.deepEqual(snap.lagCheck.fills.map((f) => [f.label, f.priced, f.filled]),
+    [["250ms", 1, 1], ["100ms", 0, 0], ["150ms", 0, 0], ["250ms", 0, 0], ["500ms", 0, 0], ["1s", 1, 0], ["3s", 1, 1]]);
   near(snap.lagCheck.fills[0]!.avgOverAsk, 0.01);
-  near(snap.lagCheck.fills[2]!.avgOverAsk, 0.04);
+  near(snap.lagCheck.fills[6]!.avgOverAsk, 0.04);
+  // The signal's window settled DOWN, so its fills are valued: won $1 a share minus cost per share.
+  assert.deepEqual([snap.lagCheck.fills[0]!.resolved, snap.lagCheck.fills[5]!.resolved, snap.lagCheck.fills[6]!.resolved], [1, 0, 1]);
+  near(snap.lagCheck.fills[0]!.pnlPerShare, 1 - 4.3 / 10);
+  near(snap.lagCheck.fills[6]!.pnlPerShare, 1 - 4.6 / 10);
   assert.deepEqual(snap.feeds.binance, { ageMs: null, state: "down" });
 });
 

@@ -218,9 +218,9 @@ function trades(list, start, totalPnl) {
 function lag(l) {
   if (!l.signals) { $("lag").innerHTML = `<div class="empty">No signals yet.</div>`; return; }
   const mv = l.moves.map((m) => `+${m.sec}s <span class="${tone(m.mean ?? 0)}">${m.mean == null ? "—" : (m.mean >= 0 ? "+" : "") + (m.mean * 100).toFixed(1) + "¢"}</span>`).join(" &nbsp; ");
-  const fl = l.fills.map((f) => `<div class="row mono"><span>${f.label}</span><span>filled ${f.filled}/${f.priced}</span><span>${f.avgOverAsk == null ? "—" : (f.avgOverAsk >= 0 ? "+" : "") + (f.avgOverAsk * 100).toFixed(1) + "¢ over the seen price"}</span></div>`).join("");
+  const fl = l.fills.filter((f, i) => i === 0 || f.priced > 0).map((f, i) => `<div class="row mono"><span>${i === 0 ? f.label + " (actual)" : f.label}</span><span>filled ${f.filled}/${f.priced}</span><span>${f.avgOverAsk == null ? "—" : (f.avgOverAsk >= 0 ? "+" : "") + (f.avgOverAsk * 100).toFixed(1) + "¢ over seen"}</span><span class="${tone(f.pnlPerShare ?? 0)}">${f.pnlPerShare == null ? "—" : (f.pnlPerShare >= 0 ? "+" : "") + (f.pnlPerShare * 100).toFixed(1) + "¢/share (" + f.resolved + ")"}</span></div>`).join("");
   $("lag").innerHTML = `<div class="muted" style="font-size:12px">After our signals, Polymarket's price moved toward our side by:</div><div class="mono" style="margin:4px 0 10px">${mv}</div>`
-    + `<div class="muted" style="font-size:12px">Fill rate and price paid by order delay:</div>${fl}`
+    + `<div class="muted" style="font-size:12px">If our order arrived after this delay: fill rate, price vs. what we saw, and profit per share held to the result (settled bets):</div>${fl}`
     + `<div class="muted" style="font-size:12px;margin-top:8px">A real lag edge shows clearly positive moves and pricier late fills. Numbers near zero mean no lag.</div>`;
 }
 
