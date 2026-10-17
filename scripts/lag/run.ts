@@ -11,8 +11,9 @@
  *   LAG_MIN_LEFT=10 LAG_MAX_LEFT=290   only bet with this many seconds left in the window
  *   LAG_NAME="Lag bot"   title of the web view
  *   LAG_RECORD=1   also write the millisecond recorder (events.jsonl, ~2.5 GB/day); off by default
- *   LAG_VARIANTS="gap15:0.15,gap20:0.20"   more strategies on the same feeds, same settings but this trigger; each keeps
- *     its own bets in LAG_OUT-<key> and gets a tab in the web view
+ *   LAG_VARIANTS="gap15:0.15,gap20:0.20,btc15m:0.10:15"   more strategies on the same feeds, same settings but this
+ *     trigger (and optionally window length in minutes, 5 or 15); each keeps its own bets in LAG_OUT-<key> and gets a
+ *     tab in the web view
  *   --headless or LAG_HEADLESS=1   one console line per second instead of the dashboard (the default off a TTY)
  */
 import { readFileSync } from "node:fs";
@@ -54,10 +55,12 @@ const cfg: LagConfig = {
 };
 const out = resolve(process.env.LAG_OUT || "data/lag-paper");
 const variants = (process.env.LAG_VARIANTS ?? "").split(",").filter(Boolean).map((v) => {
-  const [key, theta] = v.split(":");
-  const t = Number(theta);
-  if (!key || !/^[a-z0-9-]+$/.test(key) || !(t > 0 && t < 1)) throw new Error(`LAG_VARIANTS entry "${v}" should look like gap15:0.15`);
-  return { key, cfg: { ...cfg, theta: t }, outDir: `${out}-${key}` };
+  const [key, theta, minutes = "5"] = v.split(":");
+  const t = Number(theta), windowSec = Number(minutes) * 60;
+  if (!key || !/^[a-z0-9-]+$/.test(key) || !(t > 0 && t < 1) || (windowSec !== 300 && windowSec !== 900))
+    throw new Error(`LAG_VARIANTS entry "${v}" should look like gap15:0.15 or btc15m:0.10:15`);
+  // Keep the same margins from the window's start and end as the 5m settings.
+  return { key, cfg: { ...cfg, theta: t, windowSec, maxLeftSec: windowSec - (cfg.windowSec - cfg.maxLeftSec) }, outDir: `${out}-${key}` };
 });
 const durationSec = envNum("LAG_DURATION_SEC", 0, (x) => x >= 0);
 
@@ -73,7 +76,7 @@ const log = headless
       if (logTail.length > LOG_KEEP) logTail.splice(0, logTail.length - LOG_KEEP);
     };
 log(`lag paper: out=${out} ${JSON.stringify(cfg)}${durationSec ? ` duration=${durationSec}s` : ""}`);
-for (const v of variants) log(`strategy ${v.key}: theta=${v.cfg.theta} out=${v.outDir}`);
+for (const v of variants) log(`strategy ${v.key}: theta=${v.cfg.theta} window=${v.cfg.windowSec}s out=${v.outDir}`);
 const webPort = Number(process.env.LAG_WEB_PORT || process.env.PORT || 0);
 // Only the terminal view wants a snapshot pushed 4x a second; the web view builds one per request.
 let started = false;
@@ -81,11 +84,11 @@ const engine = new LagEngine(cfg, out, {
   log, record: process.env.LAG_RECORD === "1", variants,
   onSnapshot: headless ? undefined : (snap) => emit?.({ snap, log: logTail }),
 });
-const pts = (theta: number) => `Gap ${Math.round(theta * 100)}`;
+const nameOf = (c: LagConfig) => `${c.windowSec === 300 ? "" : `${c.windowSec / 60}m `}Gap ${Math.round(c.theta * 100)}`;
 if (webPort > 0) startWeb(webPort, engine.strategies().map(({ key, cfg: c }) => ({
-  key, name: pts(c.theta),
+  key, name: nameOf(c),
   snapshot: () => (started ? engine.snapshot(undefined, key) : null),
-  ledger: () => engine.ledger(key), signals: () => engine.signals(key), outcomes: () => engine.outcomes(key), series: () => engine.chartSeries(),
+  ledger: () => engine.ledger(key), signals: () => engine.signals(key), outcomes: () => engine.outcomes(key), series: () => engine.chartSeries(key),
 })), process.env.LAG_WEB_PASSWORD || null, log, process.env.LAG_NAME || "Lag Bot");
 
 let ui: Instance | null = null;

@@ -61,7 +61,7 @@ export type SettleInputs = {
   beat: number;
   /** Current settlement-source spot (Chainlink, or Binance + basis). */
   spotNow: number;
-  /** Seconds until window end, 0..300. */
+  /** Seconds until window end (0..300 for 5m windows, 0..900 for 15m). */
   secondsLeft: number;
   /** Sum and count of 1s spot prints already inside the final 60s averaging window. */
   finalWindowSum: number;
@@ -88,7 +88,7 @@ export type SettleEstimate = {
  * tau <  60: final = (observed part + tau*spotNow)/60 + N(0, s^2 tau^3 / (3*3600)).
  */
 export function settleProbUp(x: SettleInputs): SettleEstimate {
-  const tau = Math.max(0, Math.min(WINDOW_SEC, x.secondsLeft));
+  const tau = Math.max(0, x.secondsLeft);
   const sig = x.sigmaPerSec * x.volScale;
   let mean: number;
   let sd: number;

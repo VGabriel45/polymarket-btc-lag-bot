@@ -7,7 +7,7 @@
  */
 import { appendFileSync, createWriteStream, mkdirSync, readFileSync, renameSync, writeFileSync, type WriteStream } from "node:fs";
 import { join } from "node:path";
-import { WINDOW_SEC } from "../edge/settle.js";
+import { startSecOfSlug, windowSecOfSlug } from "./gamma.js";
 import type { Side } from "./signal.js";
 
 export type Position = {
@@ -48,7 +48,7 @@ const readLines = <T>(path: string): T[] => {
   });
 };
 
-export const windowEndMs = (slug: string) => (Number(slug.split("-").pop()) + WINDOW_SEC) * 1000;
+export const windowEndMs = (slug: string) => (startSecOfSlug(slug) + windowSecOfSlug(slug)) * 1000;
 
 export class LagStore {
   private state: PositionsFile;

@@ -4,6 +4,8 @@ import { computeFair, type FairSnapshot, type FairStore } from "./fair.js";
 
 export type LagConfig = {
   theta: number;
+  /** Window length of the markets this strategy trades: 300 (BTC 5m) or 900 (BTC 15m). */
+  windowSec: number;
   maxPerWindow: number;
   /** Order delay used before the first round-trip measurement, or always when latencyFromRtt is off. */
   latencyMs: number;
@@ -32,7 +34,7 @@ export type LagConfig = {
 };
 
 export const DEFAULT_CONFIG: LagConfig = {
-  theta: 0.2, maxPerWindow: 1, latencyMs: 250, latencyFromRtt: false, latencyExtraMs: 10, slippage: 0.02, stakeUsd: 100, startBalanceUsd: 10_000, stakePct: null, stakeReducedPct: null, lossStreak: 3, reducedBets: 2, volScale: 1.2,
+  theta: 0.2, windowSec: 300, maxPerWindow: 1, latencyMs: 250, latencyFromRtt: false, latencyExtraMs: 10, slippage: 0.02, stakeUsd: 100, startBalanceUsd: 10_000, stakePct: null, stakeReducedPct: null, lossStreak: 3, reducedBets: 2, volScale: 1.2,
   minLeftSec: 10, maxLeftSec: 290, maxChainlinkAgeMs: 5_000, maxBinanceAgeMs: 2_000,
 };
 

@@ -199,3 +199,24 @@ test("settled bets show the gap seen when they were placed, taken from the signa
   const engine = new LagEngine(DEFAULT_CONFIG, dir, { log: () => {}, now: () => END_MS - 60_000 });
   assert.deepEqual(engine.ledger().map((r) => r.gap), [0.13, 0.21]);
 });
+
+test("15-minute windows: slug, length and end come from the slug; a bet stays live for the whole 15 minutes", async () => {
+  const { slugOf, windowSecOfSlug, startSecOfSlug, windowStartSec } = await import("../src/lag/gamma.js");
+  const { windowEndMs } = await import("../src/lag/store.js");
+  const s15 = slugOf(START, 900);
+  assert.equal(s15, `btc-updown-15m-${START}`);
+  assert.deepEqual([windowSecOfSlug(s15), windowSecOfSlug(SLUG), windowSecOfSlug(`${s15}#2`), startSecOfSlug(`${s15}#2`)], [900, 300, 900, START]);
+  assert.equal(windowEndMs(s15), (START + 900) * 1000);
+  assert.equal(windowEndMs(SLUG), (START + 300) * 1000);
+  assert.equal(windowStartSec((START + 899) * 1000, 900), START);
+  const bet = { ...pos, slug: s15 };
+  assert.equal(viewPosition(bet, (START + 600) * 1000, null).status, "live");
+  assert.equal(viewPosition(bet, (START + 901) * 1000, null).status, "awaiting");
+});
+
+test("settlement odds use the full time left: the same lead is less certain with 14 minutes left than with 5", async () => {
+  const { settleProbUp } = await import("../src/edge/settle.js");
+  const at = (secondsLeft: number) => settleProbUp({ beat: 100_000, spotNow: 100_050, secondsLeft, finalWindowSum: 0, finalWindowCount: 0, sigmaPerSec: 3, volScale: 1 }).pUp;
+  assert.ok(at(840) < at(300), `${at(840)} should be below ${at(300)}`);
+  assert.ok(at(840) > 0.5);
+});

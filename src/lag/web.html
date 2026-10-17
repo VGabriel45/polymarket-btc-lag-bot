@@ -211,8 +211,8 @@ function Account({ snap, equity }) {
   </section>`;
 }
 
-function Ring({ left }) {
-  const r = 31, c = 2 * Math.PI * r, done = Math.min(1, Math.max(0, 1 - left / 300));
+function Ring({ left, length }) {
+  const r = 31, c = 2 * Math.PI * r, done = Math.min(1, Math.max(0, 1 - left / length));
   const text = `${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, "0")}`;
   return html`<div className="ring" aria-label=${`${text} left in this window`}>
     <svg viewBox="0 0 74 74"><circle cx="37" cy="37" r=${r} fill="none" stroke="#24324a" stroke-width="5" />
@@ -233,8 +233,8 @@ function Window({ snap, reasonText }) {
   const fair = w.fair?.fair;
   return html`<section className="panel win">
     <div className="win-head">
-      <div><h2>This window</h2><div className="dim" style=${{ fontSize: 14 }}>${hhmm(w.startSec * 1000)} to ${hhmm((w.startSec + 300) * 1000)} ${TZ}</div></div>
-      <${Ring} left=${left} />
+      <div><h2>This window</h2><div className="dim" style=${{ fontSize: 14 }}>${hhmm(w.startSec * 1000)} to ${hhmm((w.startSec + w.lengthSec) * 1000)} ${TZ}</div></div>
+      <${Ring} left=${left} length=${w.lengthSec} />
     </div>
     <div>
       <div className="dim" style=${{ fontSize: 13 }}>Bitcoin on Chainlink</div>
@@ -301,7 +301,8 @@ function ChartPanel({ title, sub, height, children }) {
 }
 
 function Charts({ snap, rows, equity }) {
-  const [wins, setWins] = useState({ btc: 300, odds: 300, gap: 300, edge: 0 });
+  const len = snap.window?.lengthSec ?? 300;
+  const [wins, setWins] = useState({ btc: len, odds: len, gap: len, edge: 0 });
   const set = (k) => (v) => setWins((w) => ({ ...w, [k]: v }));
   if (!Liveline) return null;
   rows = rows ?? [];
@@ -314,7 +315,7 @@ function Charts({ snap, rows, equity }) {
   const span = equity?.length ? equity[equity.length - 1].t - equity[0].t + 600 : 86400;
   const hist = [{ label: "All", secs: span }, { label: "24h", secs: 86400 }, { label: "6h", secs: 6 * 3600 }];
   // Liveline reads `data` even on multi-series charts while their series are still empty.
-  const common = { theme: "dark", formatTime: clock, windows: LIVE, data: [] };
+  const common = { theme: "dark", formatTime: clock, windows: len === 900 ? [LIVE[2], LIVE[0], LIVE[1]] : LIVE, data: [] };
   return html`<div className="charts">
     <${ChartPanel} title="Bitcoin vs the price to beat" sub="Binance, lined up with Chainlink, moves first. Chainlink decides the window. Dashed: the price to beat." height=${230}>
       <${Liveline} ...${common} series=${[{ id: "bn", label: "Binance", color: "#f3b44a", data: bn, value: lastV(bn) }, { id: "cl", label: "Chainlink", color: "#a493ff", data: cl, value: lastV(cl) }]}

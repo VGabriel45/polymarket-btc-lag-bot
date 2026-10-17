@@ -11,7 +11,7 @@ import { TappedRtds } from "./chainlink.js";
 import { Books, ClobFeed, type ClobEvent } from "./clob.js";
 import { FairStore, type FairSnapshot } from "./fair.js";
 import { limitPrice, paperFill, type ArrivalBook, type FillResult } from "./fill.js";
-import { fetchWindow, windowStartSec, type WindowInfo } from "./gamma.js";
+import { fetchWindow, startSecOfSlug, windowSecOfSlug, windowStartSec, type WindowInfo } from "./gamma.js";
 import { decide, orderLatencyMs, provisionalWon, stakeFor, stakePctFor, type Decision, type LagConfig, type Side } from "./signal.js";
 import { speedLine, speedSummary, type SpeedSignal } from "./speed.js";
 import { ledgerStats } from "./stats.js";
@@ -83,6 +83,9 @@ type SignalRecord = {
   complete?: boolean;
 };
 
+/** One series of up/down markets (5m or 15m): its open windows and its per-second chart. */
+type Market = { windowSec: number; windows: Map<number, Win>; series: ChartPoint[] };
+
 type LatBucket = Record<"binanceTrade" | "clob" | "chainlinkSpot" | "chainlinkTwap", number[]>;
 
 const fmtSigned = (x: number | null, d = 3) => (x == null ? "  -   " : `${x >= 0 ? "+" : ""}${x.toFixed(d)}`);
@@ -149,7 +152,8 @@ export class LagEngine {
   private readonly bn: BinanceFeed;
   private readonly clob: ClobFeed;
   private readonly rtds: TappedRtds;
-  private readonly windows = new Map<number, Win>();
+  /** Markets by window length; every strategy trades the one matching its cfg.windowSec. */
+  private readonly markets = new Map<number, Market>();
   private readonly assetSide = new Map<string, { start: number; side: Side }>();
   private readonly lastTop = new Map<string, string>();
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
@@ -159,8 +163,6 @@ export class LagEngine {
   private lastTrade: { price: number; eventMs: number; tradeMs: number; rxMs: number } | null = null;
   private lastClobRx = 0;
   private rtt: number[] = [];
-  /** Per-second Polymarket UP mid and fair value for the live chart: the last SERIES_KEEP seconds. */
-  private readonly series: ChartPoint[] = [];
   private geo: LagSnapshot["geoblock"] = null;
   private lat: LatBucket = { binanceTrade: [], clob: [], chainlinkSpot: [], chainlinkTwap: [] };
   private clockOffsetMs: number | null = null;
@@ -179,6 +181,8 @@ export class LagEngine {
     this.startedAtMs = now();
     this.main = new Account("main", cfg, outDir, opts.record ?? true);
     this.accounts = [this.main, ...(opts.variants ?? []).map((v) => new Account(v.key, v.cfg, v.outDir, false))];
+    for (const a of this.accounts)
+      if (!this.markets.has(a.cfg.windowSec)) this.markets.set(a.cfg.windowSec, { windowSec: a.cfg.windowSec, windows: new Map(), series: [] });
     this.bn = new BinanceFeed({ onMsg: (m, rx) => this.onBinance(m, rx), onStatus: (s) => this.status("binance", s) }, now);
     this.clob = new ClobFeed({
       onEvents: (evs, rx) => this.onClob(evs, rx),
@@ -373,8 +377,12 @@ export class LagEngine {
     }
   }
 
-  private current(nowMs: number): Win | null {
-    return this.windows.get(windowStartSec(nowMs)) ?? null;
+  private current(m: Market, nowMs: number): Win | null {
+    return m.windows.get(windowStartSec(nowMs, m.windowSec)) ?? null;
+  }
+
+  private marketOf(a: Account): Market {
+    return this.markets.get(a.cfg.windowSec)!;
   }
 
   /** Every signal record so far (filled, missed, interrupted), oldest first. */
@@ -427,16 +435,22 @@ export class LagEngine {
   }
 
   private evaluate(nowMs: number): void {
-    const w = this.current(nowMs);
-    if (!w?.info) return;
+    for (const m of this.markets.values()) {
+      const w = this.current(m, nowMs);
+      if (w?.info) this.evaluateWindow(m, w, w.info, nowMs);
+    }
+  }
+
+  private evaluateWindow(m: Market, w: Win, info: WindowInfo, nowMs: number): void {
     for (const a of this.accounts) {
+      if (a.cfg.windowSec !== m.windowSec) continue;
       const d = decide({
-        nowMs, window: { slug: w.info.slug, endMs: w.info.endMs }, beat: w.beat?.beat ?? null, store: this.fair,
-        up: this.books.latest(w.info.up), down: this.books.latest(w.info.down), entered: a.store.entered(w.info.slug),
+        nowMs, window: { slug: info.slug, endMs: info.endMs }, beat: w.beat?.beat ?? null, store: this.fair,
+        up: this.books.latest(info.up), down: this.books.latest(info.down), entered: a.store.entered(info.slug),
       }, a.cfg);
       a.lastDecision = d;
       a.lastDecisionMs = nowMs;
-      if (d.kind === "signal") this.fire(a, d, w, w.info, nowMs);
+      if (d.kind === "signal") this.fire(a, d, w, info, nowMs);
     }
   }
 
@@ -512,21 +526,23 @@ export class LagEngine {
 
   private everySecond(): void {
     const nowMs = this.now();
-    const cur = windowStartSec(nowMs);
-    this.ensureWindow(cur, nowMs);
-    if ((cur + 300) * 1000 - nowMs <= SUBSCRIBE_AHEAD_MS) this.ensureWindow(cur + 300, nowMs);
     const held = new Set(this.accounts.flatMap((a) => a.store.open().map((p) => p.tokenId)));
-    for (const [start, w] of this.windows) {
-      if ((start + 300) * 1000 + DROP_AFTER_END_MS > nowMs) continue;
-      if (w.info) this.drop([w.info.up, w.info.down].filter((id) => !held.has(id)));
-      this.windows.delete(start);
+    for (const m of this.markets.values()) {
+      const cur = windowStartSec(nowMs, m.windowSec);
+      this.ensureWindow(m, cur, nowMs);
+      if ((cur + m.windowSec) * 1000 - nowMs <= SUBSCRIBE_AHEAD_MS) this.ensureWindow(m, cur + m.windowSec, nowMs);
+      for (const [start, w] of m.windows) {
+        if ((start + m.windowSec) * 1000 + DROP_AFTER_END_MS > nowMs) continue;
+        if (w.info) this.drop([w.info.up, w.info.down].filter((id) => !held.has(id)));
+        m.windows.delete(start);
+      }
+      const w = m.windows.get(cur);
+      if (w?.info && !w.beat) this.resolveBeatFor(m, w, nowMs);
     }
-    const inWindows = new Set([...this.windows.values()].flatMap((w) => (w.info ? [w.info.up, w.info.down] : [])));
+    const inWindows = new Set([...this.markets.values()].flatMap((m) => [...m.windows.values()].flatMap((w) => (w.info ? [w.info.up, w.info.down] : []))));
     this.drop([...this.held].filter((id) => !held.has(id) && !inWindows.has(id)));
     this.held = held;
     this.clob.subscribe([...held]);
-    const w = this.windows.get(cur);
-    if (w?.info && !w.beat) this.resolveBeatFor(w, nowMs);
     const snap = this.snapshot(nowMs);
     const v = snap.window;
     this.event({
@@ -535,16 +551,22 @@ export class LagEngine {
       sigma: v?.fair?.sigma ?? null, beat: v?.beat?.value ?? null,
     });
     this.log(headlessLine(snap));
-    this.series.push({
-      t: Math.floor(nowMs / 1000), slug: v?.slug ?? null, up: v?.upMid ?? null, fair: v?.fair?.fair ?? null,
-      bn: v?.fair?.S ?? null, cl: v?.chainlink ?? null, beat: v?.beat?.value ?? null,
-    });
-    if (this.series.length > SERIES_KEEP) this.series.splice(0, this.series.length - SERIES_KEEP);
+    const cl = this.fair.latestChainlink(nowMs);
+    for (const m of this.markets.values()) {
+      const a = this.accounts.find((x) => x.cfg.windowSec === m.windowSec)!;
+      const w = this.current(m, nowMs);
+      const wv = w ? this.windowView(a, m, w, nowMs, cl?.value ?? null) : null;
+      m.series.push({
+        t: Math.floor(nowMs / 1000), slug: wv?.slug ?? null, up: wv?.upMid ?? null, fair: wv?.fair?.fair ?? null,
+        bn: wv?.fair?.S ?? null, cl: wv?.chainlink ?? null, beat: wv?.beat?.value ?? null,
+      });
+      if (m.series.length > SERIES_KEEP) m.series.splice(0, m.series.length - SERIES_KEEP);
+    }
   }
 
-  /** Recent per-second chart points, oldest first. */
-  chartSeries(): readonly ChartPoint[] {
-    return this.series;
+  /** Recent per-second chart points of a strategy's market (the main one by default), oldest first. */
+  chartSeries(key?: string): readonly ChartPoint[] {
+    return this.marketOf(this.account(key)).series;
   }
 
   private drop(ids: string[]): void {
@@ -552,13 +574,13 @@ export class LagEngine {
     for (const id of ids) { this.books.forget(id); this.assetSide.delete(id); this.lastTop.delete(id); }
   }
 
-  private ensureWindow(startSec: number, nowMs: number): void {
-    let w = this.windows.get(startSec);
-    if (!w) this.windows.set(startSec, (w = { startSec, info: null, loading: false, lastFetchMs: 0, beat: null }));
+  private ensureWindow(m: Market, startSec: number, nowMs: number): void {
+    let w = m.windows.get(startSec);
+    if (!w) m.windows.set(startSec, (w = { startSec, info: null, loading: false, lastFetchMs: 0, beat: null }));
     if (w.info || w.loading || nowMs - w.lastFetchMs < 3_000) return;
     w.loading = true;
     w.lastFetchMs = nowMs;
-    fetchWindow(startSec).then(
+    fetchWindow(startSec, m.windowSec).then(
       (info) => {
         w.info = info;
         this.assetSide.set(info.up, { start: startSec, side: "UP" });
@@ -571,8 +593,9 @@ export class LagEngine {
   }
 
   /** Same order as the live bot: Gamma priceToBeat, previous window's finalPrice, RTDS TWAP60 stamped at the start second. */
-  private resolveBeatFor(w: Win, nowMs: number): void {
-    const prev = this.windows.get(w.startSec - 300);
+  private resolveBeatFor(m: Market, w: Win, nowMs: number): void {
+    const prevStart = w.startSec - m.windowSec;
+    const prev = m.windows.get(prevStart);
     const r = resolveBeat({
       gammaPriceToBeat: w.info?.priceToBeat ?? null,
       prevWindowFinalPrice: prev?.info?.finalPrice ?? null,
@@ -586,11 +609,11 @@ export class LagEngine {
       // No RTDS print at the start second (e.g. a reconnect): poll Gamma for priceToBeat / previous finalPrice.
       w.lastFetchMs = nowMs;
       w.loading = true;
-      void fetchWindow(w.startSec).then((i) => { w.info = i; }, () => {}).finally(() => (w.loading = false));
-      void fetchWindow(w.startSec - 300).then((i) => {
-        const p = this.windows.get(w.startSec - 300);
+      void fetchWindow(w.startSec, m.windowSec).then((i) => { w.info = i; }, () => {}).finally(() => (w.loading = false));
+      void fetchWindow(prevStart, m.windowSec).then((i) => {
+        const p = m.windows.get(prevStart);
         if (p) p.info = i;
-        else this.windows.set(w.startSec - 300, { startSec: w.startSec - 300, info: i, loading: false, lastFetchMs: nowMs, beat: null });
+        else m.windows.set(prevStart, { startSec: prevStart, info: i, loading: false, lastFetchMs: nowMs, beat: null });
       }, () => {});
     }
   }
@@ -601,7 +624,7 @@ export class LagEngine {
     try {
       for (const a of this.accounts) {
         const rows = await settleDue(a.store, this.now(), async (slug) => {
-          const i = await fetchWindow(Number(slug.split("-").pop()));
+          const i = await fetchWindow(startSecOfSlug(slug), windowSecOfSlug(slug));
           return i.winner ? { slug, winner: i.winner, priceToBeat: i.priceToBeat, finalPrice: i.finalPrice } : null;
         });
         for (const r of rows) this.logSettle(a, r);
@@ -620,8 +643,8 @@ export class LagEngine {
 
   /** The live view of one strategy (the main one by default); feeds, window prices and speed are shared. */
   snapshot(nowMs = this.now(), key?: string): LagSnapshot {
-    const a = this.account(key);
-    const w = this.windows.get(windowStartSec(nowMs)) ?? null;
+    const a = this.account(key), m = this.marketOf(a);
+    const w = this.current(m, nowMs);
     const cl = this.fair.latestChainlink(nowMs);
     return {
       atMs: nowMs,
@@ -633,7 +656,7 @@ export class LagEngine {
         chainlink: cl ? nowMs - cl.tsMs : null,
         book: this.lastClobRx ? nowMs - this.lastClobRx : null,
       }, this.cfg),
-      window: w && this.windowView(a, w, nowMs, cl?.value ?? null),
+      window: w && this.windowView(a, m, w, nowMs, cl?.value ?? null),
       positions: a.store.open().map((p) => withVerdict(viewPosition(a.withGap(p), nowMs, this.books.latest(p.tokenId)), a.lastWinChance.get(p.id) ?? null)),
       results: summarizeLedger(a.store.ledgerRows(), a.cfg.startBalanceUsd),
       lagCheck: lagCheckOf([...a.signalHistory, ...a.pending.values()], this.orderLatencyMs(a), a.winners),
@@ -649,15 +672,16 @@ export class LagEngine {
     };
   }
 
-  private windowView(a: Account, w: Win, nowMs: number, chainlink: number | null): WindowView {
+  private windowView(a: Account, m: Market, w: Win, nowMs: number, chainlink: number | null): WindowView {
     // Decisions run on Binance ticks; one older than 2s (Binance silent, or a new window) is not shown as current.
     const d = a.lastDecision && a.lastDecisionMs > nowMs - 2_000 ? a.lastDecision : null;
     const fair = d?.fair ?? null;
     const upMid = midOf(w.info ? this.books.latest(w.info.up) : null);
     return {
       startSec: w.startSec,
+      lengthSec: m.windowSec,
       slug: w.info?.slug ?? null,
-      secondsLeft: (w.startSec + 300) - nowMs / 1000,
+      secondsLeft: (w.startSec + m.windowSec) - nowMs / 1000,
       beat: w.beat && { value: w.beat.beat, source: w.beat.source },
       binanceMid: this.lastTicker?.mid ?? null,
       chainlink,

@@ -17,6 +17,8 @@ export type Feed = { ageMs: number | null; state: FeedState };
 
 export type WindowView = {
   startSec: number;
+  /** Window length in seconds (300 or 900). */
+  lengthSec: number;
   slug: string | null;
   secondsLeft: number;
   beat: { value: number; source: BeatSource } | null;
