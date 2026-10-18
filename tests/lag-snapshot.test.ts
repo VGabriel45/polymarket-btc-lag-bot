@@ -220,3 +220,20 @@ test("settlement odds use the full time left: the same lead is less certain with
   assert.ok(at(840) < at(300), `${at(840)} should be below ${at(300)}`);
   assert.ok(at(840) > 0.5);
 });
+
+test("quiet hours: stake capped inside the local-time range (end exclusive, wrapping past midnight), unchanged outside", async () => {
+  const { stakePctAt } = await import("../src/lag/signal.js");
+  const at = (iso: string) => Date.parse(iso);
+  const cfg = { quietHours: { from: 5, to: 8, tz: "Europe/Bucharest", stakePct: 0.005 } };
+  // Bucharest is UTC+3 in October before the clock change, UTC+2 after it.
+  assert.equal(stakePctAt(cfg, at("2026-10-18T01:59:00Z"), 0.02), 0.02, "04:59 local");
+  assert.equal(stakePctAt(cfg, at("2026-10-18T02:00:00Z"), 0.02), 0.005, "05:00 local");
+  assert.equal(stakePctAt(cfg, at("2026-10-18T04:59:00Z"), 0.02), 0.005, "07:59 local");
+  assert.equal(stakePctAt(cfg, at("2026-10-18T05:00:00Z"), 0.02), 0.02, "08:00 local");
+  assert.equal(stakePctAt(cfg, at("2026-11-02T03:30:00Z"), 0.02), 0.005, "05:30 local in winter time");
+  assert.equal(stakePctAt(cfg, at("2026-10-18T03:00:00Z"), 0.002), 0.002, "a smaller stake from the loss rule stays");
+  assert.equal(stakePctAt(cfg, at("2026-10-18T03:00:00Z"), null), null, "fixed-dollar stakes are untouched");
+  const wrap = { quietHours: { from: 22, to: 2, tz: "UTC", stakePct: 0.005 } };
+  assert.deepEqual(["21:00", "23:00", "01:00", "02:00"].map((t) => stakePctAt(wrap, at(`2026-10-18T${t}:00Z`), 0.02)), [0.02, 0.005, 0.005, 0.02]);
+  assert.equal(stakePctAt({ quietHours: null }, at("2026-10-18T03:00:00Z"), 0.02), 0.02);
+});

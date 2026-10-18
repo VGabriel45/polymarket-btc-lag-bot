@@ -9,6 +9,8 @@
  *   LAG_LATENCY_MS=auto [LAG_LATENCY_EXTRA_MS=10]   paper order delay = measured CLOB round trip + extra (250 until measured)
  *   LAG_STAKE_REDUCED=0.005 LAG_LOSS_STREAK=3 LAG_REDUCED_BETS=2   after 3 straight losses bet 0.5% while losing, at most 2 bets, then back to LAG_STAKE_PCT
  *   LAG_MIN_LEFT=10 LAG_MAX_LEFT=290   only bet with this many seconds left in the window
+ *   LAG_QUIET_HOURS=5-8 LAG_QUIET_STAKE=0.005 [LAG_QUIET_TZ=Europe/Bucharest]   from 05:00 to 08:00 local time stake at
+ *     most 0.5% of the balance (every strategy)
  *   LAG_NAME="Lag bot"   title of the web view
  *   LAG_RECORD=1   also write the millisecond recorder (events.jsonl, ~2.5 GB/day); off by default
  *   LAG_VARIANTS="gap15:0.15,gap20:0.20,btc15m:0.10:15"   more strategies on the same feeds, same settings but this
@@ -52,7 +54,17 @@ const cfg: LagConfig = {
   minLeftSec: envNum("LAG_MIN_LEFT", DEFAULT_CONFIG.minLeftSec, (x) => x >= 0 && x < 300),
   maxLeftSec: envNum("LAG_MAX_LEFT", DEFAULT_CONFIG.maxLeftSec, (x) => x > 0 && x <= 300),
   volScale: calibration.volScale ?? DEFAULT_CONFIG.volScale,
+  quietHours: quietHours(),
 };
+
+function quietHours(): LagConfig["quietHours"] {
+  const raw = process.env.LAG_QUIET_HOURS;
+  if (!raw) return null;
+  const [from, to] = raw.split("-").map(Number);
+  if (!(Number.isInteger(from) && Number.isInteger(to) && from! >= 0 && from! < 24 && to! >= 0 && to! <= 24 && from !== to))
+    throw new Error(`LAG_QUIET_HOURS=${raw} should look like 5-8`);
+  return { from: from!, to: to!, tz: process.env.LAG_QUIET_TZ || "Europe/Bucharest", stakePct: envNum("LAG_QUIET_STAKE", 0.005, (x) => x > 0 && x <= 1) };
+}
 const out = resolve(process.env.LAG_OUT || "data/lag-paper");
 const variants = (process.env.LAG_VARIANTS ?? "").split(",").filter(Boolean).map((v) => {
   const [key, theta, minutes = "5"] = v.split(":");

@@ -31,6 +31,8 @@ export type LagConfig = {
   maxLeftSec: number;
   maxChainlinkAgeMs: number;
   maxBinanceAgeMs: number;
+  /** From `from` to `to` o'clock (local time in `tz`, end exclusive) stake at most `stakePct` of the balance. */
+  quietHours?: { from: number; to: number; tz: string; stakePct: number } | null;
 };
 
 export const DEFAULT_CONFIG: LagConfig = {
@@ -69,6 +71,29 @@ export function stakePctFor(cfg: Pick<LagConfig, "stakePct" | "stakeReducedPct" 
 export function stakeFor(cfg: Pick<LagConfig, "stakeUsd" | "stakePct">, balanceUsd: number, cashUsd: number): number {
   const want = cfg.stakePct == null ? cfg.stakeUsd : cfg.stakePct * balanceUsd;
   return Math.max(0, Math.min(want, cashUsd));
+}
+
+/** Local hour (0-23) in a time zone, cached per minute since decisions run many times a second. */
+const hourCache = new Map<string, { minute: number; hour: number }>();
+export function localHour(ms: number, tz: string): number {
+  const minute = Math.floor(ms / 60_000), hit = hourCache.get(tz);
+  if (hit?.minute === minute) return hit.hour;
+  const hour = Number(new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "numeric", hourCycle: "h23" }).format(ms));
+  hourCache.set(tz, { minute, hour });
+  return hour;
+}
+
+/** Whether this moment falls in the strategy's quiet hours. */
+export function inQuietHours(cfg: Pick<LagConfig, "quietHours">, ms: number): boolean {
+  const q = cfg.quietHours;
+  if (!q) return false;
+  const h = localHour(ms, q.tz);
+  return q.from <= q.to ? h >= q.from && h < q.to : h >= q.from || h < q.to;
+}
+
+/** Stake share for a bet at this moment: the sizing rule's share, capped during quiet hours. */
+export function stakePctAt(cfg: Pick<LagConfig, "quietHours">, ms: number, pct: number | null): number | null {
+  return pct != null && inQuietHours(cfg, ms) ? Math.min(pct, cfg.quietHours!.stakePct) : pct;
 }
 
 export const SKIP_REASONS = [

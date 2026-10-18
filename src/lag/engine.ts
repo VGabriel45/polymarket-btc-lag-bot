@@ -12,7 +12,7 @@ import { Books, ClobFeed, type ClobEvent } from "./clob.js";
 import { FairStore, type FairSnapshot } from "./fair.js";
 import { limitPrice, paperFill, type ArrivalBook, type FillResult } from "./fill.js";
 import { fetchWindow, startSecOfSlug, windowSecOfSlug, windowStartSec, type WindowInfo } from "./gamma.js";
-import { decide, orderLatencyMs, provisionalWon, stakeFor, stakePctFor, type Decision, type LagConfig, type Side } from "./signal.js";
+import { decide, orderLatencyMs, provisionalWon, stakeFor, stakePctAt, stakePctFor, type Decision, type LagConfig, type Side } from "./signal.js";
 import { speedLine, speedSummary, type SpeedSignal } from "./speed.js";
 import { ledgerStats } from "./stats.js";
 import {
@@ -466,7 +466,7 @@ export class LagEngine {
     const ownState = d.side === "UP" ? upState : downState;
     const withRx = (s: BookState | null) => ({ ...topOf(s), rxMs: s?.rxMs ?? null });
     const cl = this.fair.latestChainlink(nowMs);
-    const pct = stakePctFor(cfg, this.sizingResults(a, nowMs));
+    const pct = stakePctAt(cfg, nowMs, stakePctFor(cfg, this.sizingResults(a, nowMs)));
     const stake = stakeFor({ ...cfg, stakePct: pct }, a.balance(), a.cash());
     const latency = this.orderLatencyMs(a);
     const sig: SignalRecord = {
@@ -664,7 +664,7 @@ export class LagEngine {
       counts: { signals: a.counts.signals, filled: a.counts.filled, missed: a.counts.missed, settled: a.counts.settled },
       geoblock: this.geo,
       orderLatencyMs: this.orderLatencyMs(a),
-      nextStakePct: stakePctFor(a.cfg, this.sizingResults(a, nowMs)),
+      nextStakePct: stakePctAt(a.cfg, nowMs, stakePctFor(a.cfg, this.sizingResults(a, nowMs))),
       orderRttMs: this.rtt.length ? (() => {
         const s = [...this.rtt].sort((a, b) => a - b);
         return { p50: s[Math.floor(s.length / 2)]!, p90: s[Math.min(s.length - 1, Math.floor(s.length * 0.9))]!, n: s.length };
