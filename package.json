@@ -7,7 +7,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "start": "tsx scripts/lag/run.ts --headless",
+    "start": "sh scripts/lag/railway-start.sh",
     "watch": "tsx src/cli/watch.ts",
     "watch:dry": "tsx src/cli/watch.ts --dry-run",
     "headless:dry": "tsx src/cli/watch.ts --dry-run --headless",
