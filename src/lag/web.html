@@ -302,13 +302,16 @@ function ChartPanel({ title, sub, height, children }) {
 
 function Charts({ snap, rows, equity }) {
   const len = snap.window?.lengthSec ?? 300;
-  const [wins, setWins] = useState({ btc: len, odds: len, gap: len, edge: 0 });
+  const [wins, setWins] = useState({ btc: len, edge: 0 });
   const set = (k) => (v) => setWins((w) => ({ ...w, [k]: v }));
   if (!Liveline) return null;
   rows = rows ?? [];
   const theta = snap.cfg.theta;
-  const bn = series(rows, "bn"), cl = series(rows, "cl"), up = series(rows, "up", 100), fair = series(rows, "fair", 100);
-  const gap = rows.filter((r) => r.up != null && r.fair != null).map((r) => ({ time: r.t, value: Math.abs(r.fair - r.up) * 100 }));
+  // Odds and gap restart with each window: a new market has new odds, and a gap in the data must not be drawn over.
+  const inWindow = rows.filter((r) => r.slug != null && r.slug === snap.window?.slug);
+  const bn = series(rows, "bn"), cl = series(rows, "cl"), up = series(inWindow, "up", 100), fair = series(inWindow, "fair", 100);
+  const gap = inWindow.filter((r) => r.up != null && r.fair != null).map((r) => ({ time: r.t, value: Math.abs(r.fair - r.up) * 100 }));
+  const thisWindow = [{ label: "This window", secs: len }];
   const beat = [...rows].reverse().find((p) => p.beat != null)?.beat;
   const w = snap.window, bet = w && snap.positions.find((p) => p.slug === w.slug);
   const edge = (equity ?? []).filter((r) => r.n >= 10).map((r) => ({ time: r.t, value: r.rollingPerShare * 100 }));
@@ -322,13 +325,13 @@ function Charts({ snap, rows, equity }) {
         window=${wins.btc} onWindowChange=${set("btc")} loading=${cl.length === 0} formatValue=${(v) => usd(v)}
         referenceLine=${beat ? { value: beat, label: "to beat" } : undefined} />
     <//>
-    <${ChartPanel} title="Odds: Polymarket vs the bot" sub="Chance that Bitcoin ends the window up, in %. Dashed: the price of our open bet." height=${230}>
+    <${ChartPanel} title="Odds: Polymarket vs the bot" sub="Chance that Bitcoin ends this window up, in %. Starts fresh with each window. Dashed: the price of our open bet." height=${230}>
       <${Liveline} ...${common} series=${[{ id: "pm", label: "Polymarket", color: "#62a8ff", data: up, value: lastV(up) }, { id: "bot", label: "Bot", color: "#43d3a0", data: fair, value: lastV(fair) }]}
-        window=${wins.odds} onWindowChange=${set("odds")} loading=${up.length === 0} formatValue=${(v) => v.toFixed(1) + "%"}
+        window=${len} windows=${thisWindow} loading=${up.length === 0} formatValue=${(v) => v.toFixed(1) + "%"}
         referenceLine=${bet ? { value: (bet.side === "UP" ? bet.avgPrice : 1 - bet.avgPrice) * 100, label: `bet ${bet.side}` } : undefined} />
     <//>
-    <${ChartPanel} title="Gap, second by second" sub="How far the bot's UP chance is from Polymarket's UP price, in points. When it rises above the dashed trigger line, the bot bets (once per window)." height=${190}>
-      <${Liveline} ...${common} data=${gap} value=${lastV(gap)} color="#f3b44a" window=${wins.gap} onWindowChange=${set("gap")}
+    <${ChartPanel} title="Gap, second by second" sub="How far the bot's UP chance is from Polymarket's UP price in this window, in points. When it rises above the dashed trigger line, the bot bets (once per window)." height=${190}>
+      <${Liveline} ...${common} data=${gap} value=${lastV(gap)} color="#f3b44a" window=${len} windows=${thisWindow}
         loading=${gap.length === 0} momentum=${false} badge=${false} formatValue=${(v) => v.toFixed(1) + " pts"}
         referenceLine=${{ value: theta * 100, label: "trigger" }} />
     <//>
