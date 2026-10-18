@@ -221,19 +221,21 @@ test("settlement odds use the full time left: the same lead is less certain with
   assert.ok(at(840) > 0.5);
 });
 
-test("quiet hours: stake capped inside the local-time range (end exclusive, wrapping past midnight), unchanged outside", async () => {
+test("hour stakes: the full stake becomes the range's share, a reduced stake is never above it, other hours unchanged", async () => {
   const { stakePctAt } = await import("../src/lag/signal.js");
   const at = (iso: string) => Date.parse(iso);
-  const cfg = { quietHours: { from: 5, to: 8, tz: "Europe/Bucharest", stakePct: 0.005 } };
+  const cfg = { stakePct: 0.02, hourStakes: { tz: "Europe/Bucharest", ranges: [{ from: 0, to: 5, stakePct: 0.05 }, { from: 5, to: 8, stakePct: 0.005 }] } };
   // Bucharest is UTC+3 in October before the clock change, UTC+2 after it.
-  assert.equal(stakePctAt(cfg, at("2026-10-18T01:59:00Z"), 0.02), 0.02, "04:59 local");
-  assert.equal(stakePctAt(cfg, at("2026-10-18T02:00:00Z"), 0.02), 0.005, "05:00 local");
-  assert.equal(stakePctAt(cfg, at("2026-10-18T04:59:00Z"), 0.02), 0.005, "07:59 local");
-  assert.equal(stakePctAt(cfg, at("2026-10-18T05:00:00Z"), 0.02), 0.02, "08:00 local");
+  assert.equal(stakePctAt(cfg, at("2026-10-17T20:59:00Z"), 0.02), 0.02, "23:59 local");
+  assert.equal(stakePctAt(cfg, at("2026-10-17T21:00:00Z"), 0.02), 0.05, "00:00 local: boosted");
+  assert.equal(stakePctAt(cfg, at("2026-10-18T01:59:00Z"), 0.02), 0.05, "04:59 local: boosted");
+  assert.equal(stakePctAt(cfg, at("2026-10-18T01:00:00Z"), 0.005), 0.005, "after a loss the reduced stake stays at night");
+  assert.equal(stakePctAt(cfg, at("2026-10-18T02:00:00Z"), 0.02), 0.005, "05:00 local: capped");
+  assert.equal(stakePctAt(cfg, at("2026-10-18T04:59:00Z"), 0.02), 0.005, "07:59 local: capped");
+  assert.equal(stakePctAt(cfg, at("2026-10-18T05:00:00Z"), 0.02), 0.02, "08:00 local: normal");
   assert.equal(stakePctAt(cfg, at("2026-11-02T03:30:00Z"), 0.02), 0.005, "05:30 local in winter time");
-  assert.equal(stakePctAt(cfg, at("2026-10-18T03:00:00Z"), 0.002), 0.002, "a smaller stake from the loss rule stays");
   assert.equal(stakePctAt(cfg, at("2026-10-18T03:00:00Z"), null), null, "fixed-dollar stakes are untouched");
-  const wrap = { quietHours: { from: 22, to: 2, tz: "UTC", stakePct: 0.005 } };
-  assert.deepEqual(["21:00", "23:00", "01:00", "02:00"].map((t) => stakePctAt(wrap, at(`2026-10-18T${t}:00Z`), 0.02)), [0.02, 0.005, 0.005, 0.02]);
-  assert.equal(stakePctAt({ quietHours: null }, at("2026-10-18T03:00:00Z"), 0.02), 0.02);
+  const wrap = { stakePct: 0.02, hourStakes: { tz: "UTC", ranges: [{ from: 22, to: 2, stakePct: 0.05 }] } };
+  assert.deepEqual(["21:00", "23:00", "01:00", "02:00"].map((t) => stakePctAt(wrap, at(`2026-10-18T${t}:00Z`), 0.02)), [0.02, 0.05, 0.05, 0.02]);
+  assert.equal(stakePctAt({ stakePct: 0.02, hourStakes: null }, at("2026-10-18T03:00:00Z"), 0.02), 0.02);
 });

@@ -31,8 +31,9 @@ export type LagConfig = {
   maxLeftSec: number;
   maxChainlinkAgeMs: number;
   maxBinanceAgeMs: number;
-  /** From `from` to `to` o'clock (local time in `tz`, end exclusive) stake at most `stakePct` of the balance. */
-  quietHours?: { from: number; to: number; tz: string; stakePct: number } | null;
+  /** Time-of-day stakes: from `from` to `to` o'clock (local time in `tz`, end exclusive) the full stake is `stakePct`
+   * of the balance instead of stakePct, and a reduced stake after losses is never above it. First matching range wins. */
+  hourStakes?: { tz: string; ranges: { from: number; to: number; stakePct: number }[] } | null;
 };
 
 export const DEFAULT_CONFIG: LagConfig = {
@@ -83,17 +84,20 @@ export function localHour(ms: number, tz: string): number {
   return hour;
 }
 
-/** Whether this moment falls in the strategy's quiet hours. */
-export function inQuietHours(cfg: Pick<LagConfig, "quietHours">, ms: number): boolean {
-  const q = cfg.quietHours;
-  if (!q) return false;
-  const h = localHour(ms, q.tz);
-  return q.from <= q.to ? h >= q.from && h < q.to : h >= q.from || h < q.to;
+/** The time-of-day range in effect at this moment, if any. */
+export function hourRange(cfg: Pick<LagConfig, "hourStakes">, ms: number): { from: number; to: number; stakePct: number } | null {
+  const hs = cfg.hourStakes;
+  if (!hs) return null;
+  const h = localHour(ms, hs.tz);
+  return hs.ranges.find((r) => (r.from <= r.to ? h >= r.from && h < r.to : h >= r.from || h < r.to)) ?? null;
 }
 
-/** Stake share for a bet at this moment: the sizing rule's share, capped during quiet hours. */
-export function stakePctAt(cfg: Pick<LagConfig, "quietHours">, ms: number, pct: number | null): number | null {
-  return pct != null && inQuietHours(cfg, ms) ? Math.min(pct, cfg.quietHours!.stakePct) : pct;
+/** Stake share for a bet at this moment: in a time-of-day range the full stake becomes the range's share, and a
+ * reduced stake (after losses) is never above it; outside any range the sizing rule's share is used as is. */
+export function stakePctAt(cfg: Pick<LagConfig, "hourStakes" | "stakePct">, ms: number, pct: number | null): number | null {
+  const r = pct == null ? null : hourRange(cfg, ms);
+  if (!r || pct == null) return pct;
+  return pct === cfg.stakePct ? r.stakePct : Math.min(pct, r.stakePct);
 }
 
 export const SKIP_REASONS = [
