@@ -9,4 +9,5 @@ if [ -d seed ]; then
     fi
   done
 fi
-exec ./node_modules/.bin/tsx scripts/lag/run.ts --headless
+# One node process (no tsx wrapper) so a stop signal reaches the bot, which saves and exits 0.
+exec node --import tsx scripts/lag/run.ts --headless
