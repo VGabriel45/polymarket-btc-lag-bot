@@ -44,7 +44,9 @@ export type EnvBag = {
 export type LoadConfigOptions = {
   /** --dry-run: forces paper trading regardless of LIVE_TRADING. */
   forceDry?: boolean;
-  /** --no-jev: run the fair+mid calibrator only. */
+  /** --jev: ask Jev (TypeSafe) as well. Off by default; USE_JEV=1 does the same. */
+  jev?: boolean;
+  /** --no-jev: never ask Jev, even if USE_JEV=1. */
   noJev?: boolean;
   overrides?: Partial<SessionConfig>;
   calibration?: CalibrationFile;
@@ -58,7 +60,7 @@ function num(raw: string | undefined, fallback: number): number {
 
 /**
  * Build SessionConfig from env. There is no silent fallback: the market source must be `live` (default)
- * or explicitly `fixture` (dry-run only); a missing Jev key is an error unless --no-jev / USE_JEV=0.
+ * or explicitly `fixture` (dry-run only). Jev is opt-in (--jev or USE_JEV=1), and then a missing key is an error.
  */
 export function loadConfig(env: NodeJS.ProcessEnv | EnvBag, opts: LoadConfigOptions = {}): SessionConfig & { calibration: CalibrationFile } {
   const e = env as EnvBag;
@@ -70,14 +72,14 @@ export function loadConfig(env: NodeJS.ProcessEnv | EnvBag, opts: LoadConfigOpti
   // Stakes scale with the bankroll; live must not size real orders off the 10k paper default.
   if (liveTrading && !e.STARTING_BALANCE_USD?.trim()) throw new Error("LIVE_TRADING=1 requires STARTING_BALANCE_USD (the real bankroll)");
 
-  const useJev = !opts.noJev && e.USE_JEV !== "0";
+  const useJev = !opts.noJev && (opts.jev === true || e.USE_JEV === "1");
   let judge: Judge | null = null;
   if (opts.overrides && "judge" in opts.overrides) {
     if (liveTrading) throw new Error("Refusing LIVE_TRADING with an injected judge");
     judge = opts.overrides.judge ?? null;
   } else if (useJev) {
     const apiKey = e.TYPESAFE_API_KEY?.trim();
-    if (!apiKey) throw new Error("TYPESAFE_API_KEY is required (or pass --no-jev)");
+    if (!apiKey) throw new Error("TYPESAFE_API_KEY is required when Jev is on (--jev / USE_JEV=1)");
     judge = typeSafeJudge({ apiKey, model: "jev-1.13.0" });
   }
 

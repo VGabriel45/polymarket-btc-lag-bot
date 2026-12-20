@@ -7,7 +7,7 @@ import { parseCliFlags } from "./flags.js";
 async function main(): Promise<void> {
   loadDotEnv();
   const flags = parseCliFlags(process.argv.slice(2));
-  const cfg = loadConfig(process.env, { forceDry: flags.dryRun, noJev: flags.noJev });
+  const cfg = loadConfig(process.env, { forceDry: flags.dryRun, jev: flags.jev, noJev: flags.noJev });
   const session = new WindowSession(cfg);
   await session.init();
   await new Promise((r) => setTimeout(r, 5_000));

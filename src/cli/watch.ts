@@ -10,7 +10,7 @@ import { headlessLine, runLoop } from "./run.js";
 async function main(): Promise<void> {
   loadDotEnv();
   const flags = parseCliFlags(process.argv.slice(2));
-  const cfg = loadConfig(process.env, { forceDry: flags.dryRun, noJev: flags.noJev });
+  const cfg = loadConfig(process.env, { forceDry: flags.dryRun, jev: flags.jev, noJev: flags.noJev });
   console.error(`[jev-node] mode=${cfg.liveTrading ? "LIVE" : "dry-run"} jev=${cfg.judge ? "on" : "off"} bankroll=$${cfg.startingBalanceUsd} minEdge=${cfg.rules.minEdge} exitEdge=${cfg.rules.exitEdge} entry=${cfg.rules.minSecondsToEnter}-${cfg.rules.maxSecondsToEnter}s`);
   const session = new WindowSession(cfg);
   await session.init();

@@ -1,6 +1,24 @@
 # polymarket-btc5m-jev-trading
 
-A terminal bot for Polymarket's **BTC Up or Down 5-minute** markets. Dry-run by default.
+Trading bots for Polymarket's **BTC Up or Down** 5-minute (and 15-minute) markets, written in TypeScript. Paper
+trading by default.
+
+Two bots live here:
+
+- **Lag bot** (`src/lag/`): the main one. It bets when Binance BTC moves before Polymarket's order book catches up,
+  runs several paper strategies side by side, and can mirror one of them with real orders.
+- **Fair-value bot** (`src/session.ts`, `npm run watch`): the original. It prices each window from Chainlink and
+  trades when the book disagrees.
+
+The "jev" in the name is historical: the fair-value bot started out asking Jev, TypeSafe's judgment model, for a
+second opinion. Jev is now optional and off by default, and nothing here needs a TypeSafe key.
+
+```bash
+cp .env.example .env && npm install
+npm run lag:paper        # lag bot, paper trading
+npm run watch:dry        # fair-value bot, paper trading
+npm test && npm run typecheck
+```
 
 ## How these markets settle (read this first)
 
@@ -11,19 +29,38 @@ window end >= the 60s TWAP at window start**. Gamma publishes both values as `ev
 Gamma `priceToBeat`, else the previous window's `finalPrice`, else the RTDS TWAP print whose payload timestamp equals
 the start second, and otherwise does not trade.
 
-## How it decides
+## Lag bot
+
+The lag bot (`src/lag/`, `scripts/lag/run.ts`) bets when Binance BTC moves before Polymarket's book catches up.
+It runs paper strategies side by side, serves a web dashboard, and can mirror one strategy with real orders.
+
+```bash
+npm run lag:paper                          # paper trading, TUI dashboard
+LAG_WEB_PORT=8080 npm run lag:paper        # plus a web view on :8080 (set LAG_WEB_PASSWORD on a server)
+npm run lag:report                         # summary of recorded bets
+```
+
+Every setting is an environment variable, documented at the top of `scripts/lag/run.ts`. Real orders need
+`LAG_LIVE=dry` (sign, never send) or `LAG_LIVE=on`, plus `WALLET_PVK` and `POLYMARKET_FUNDER`. Kill switches and a
+`HALT` file stop live trading; see `src/lag/guard.ts`. Output goes to `data/` (git-ignored).
+
+## Fair-value bot
+
+### How it decides
 
 1. **Fair value in code** (`src/edge/settle.ts`): with tau seconds left and Chainlink spot S,
    - tau > 60: `P(UP) = Phi((S - K) / (sigma * sqrt(tau - 40)))`
    - tau <= 60: part of the final average is already locked; mean = (observed + tau*S)/60,
      sd = sigma * tau^1.5 / (60 * sqrt(3)).
    sigma is the realised per-second vol of the last 10 min (10s diffs) times a `volScale` fitted on history (fat tails).
-2. **Jev judges, it does not compute** (`src/edge/state.ts`, `src/adapters/jev/questions.ts`): Jev gets a compact,
+2. **Jev judges, it does not compute** (optional, off by default; turn it on with `--jev` or `USE_JEV=1` and
+   `TYPESAFE_API_KEY`) (`src/edge/state.ts`, `src/adapters/jev/questions.ts`): Jev gets a compact,
    bucketed state (time bucket, locked fraction, fair p, lead in sigmas, vol regime, momentum buckets, book, feed
    freshness) and answers narrow questions: `up_wins` (Noul), `regime` (Choice), `momentum_agrees`, `lead_can_flip`,
    `data_suspect` (Noul). 4s timeout, no retries; on failure the bot falls back to the fair+mid calibrator.
 3. **Calibrator** (`src/edge/calibration.ts`, weights in `src/edge/calibration.json`): logistic regression on
-   logit(fair), logit(mid) and (optionally) Jev's answers, fitted on train windows only.
+   logit(fair), logit(mid) and (optionally) Jev's answers, fitted on train windows only. The shipped weights
+   (`wFairMidJev: null`) give Jev's answers no weight, so with Jev on, its `data_suspect` veto is the only effect.
 4. **Planner** (`src/policy.ts`, pure): a window holds several **lots**. With fee = `rate * x * (1-x)` per share
    (`rate` from the market's Gamma `feeSchedule`; no fee schedule, no trade):
    - close a lot while `bid - fee(bid) - p_final > EXIT_EDGE` (selling beats holding), walking the bids level by
@@ -49,33 +86,30 @@ the start second, and otherwise does not trade.
    the bid. The ledger (`pnl-v2.jsonl`) has one fee-inclusive record per closed lot slice (`close` or `settle`);
    `npm run windows` summarizes entries, exits, settled lots and PnL per window.
 
-## Run
+### Run
 
 ```bash
-cp .env.example .env && npm install
 npm run watch:dry            # TUI, paper trading
 npm run headless:dry         # one JSON line per tick
 npm run once                 # one paper tick
+npm run watch:dry -- --jev   # also ask Jev (needs TYPESAFE_API_KEY)
 npm test && npm run typecheck
 ```
 
 Live trading needs `LIVE_TRADING=1`, `WALLET_PVK`, and no `--dry-run`. **Not recommended**: in our research this
 strategy did not show a reliable edge after fees.
 
-## Lag bot (Binance-lead strategy)
-
-A second bot (`src/lag/`, `scripts/lag/run.ts`) bets when Binance BTC moves before Polymarket's book catches up.
-It runs paper strategies side by side, serves a web dashboard, and can mirror one strategy with real orders.
+### Research / reproduce
 
 ```bash
-npm run lag:paper                          # paper trading, TUI dashboard
-LAG_WEB_PORT=8080 npm run lag:paper        # plus a web view on :8080 (set LAG_WEB_PASSWORD on a server)
-npm run lag:report                         # summary of recorded bets
+# public data (Gamma metadata + outcome, Chainlink proxy, taker prints) for a date range
+npx tsx scripts/research/fetch-history.ts --from 2026-09-16T00:00Z --to 2026-09-25T13:30Z --concurrency 3
+npx tsx scripts/research/fetch-trades.ts --from 2026-09-16T00:00Z --to 2026-09-25T13:30Z --concurrency 3
+# held-out backtest with real (cached, budget-capped) Jev calls; --write-calibration freezes src/edge/calibration.json
+npm run backtest -- --split 2026-09-21T00:00:00Z
 ```
 
-Every setting is an environment variable, documented at the top of `scripts/lag/run.ts`. Real orders need
-`LAG_LIVE=dry` (sign, never send) or `LAG_LIVE=on`, plus `WALLET_PVK` and `POLYMARKET_FUNDER`. Kill switches and a
-`HALT` file stop live trading; see `src/lag/guard.ts`. Output goes to `data/` (git-ignored).
+Reports land in `data/research/report.md` (git-ignored).
 
 ## Security
 
@@ -88,18 +122,6 @@ Every setting is an environment variable, documented at the top of `scripts/lag/
 Issues and pull requests are welcome. Run `npm test && npm run typecheck` before opening a PR.
 
 `vendor/polymarket-agent-skills/` is third-party reference documentation about Polymarket's APIs, included as is.
-
-## Research / reproduce
-
-```bash
-# public data (Gamma metadata + outcome, Chainlink proxy, taker prints) for a date range
-npx tsx scripts/research/fetch-history.ts --from 2026-09-16T00:00Z --to 2026-09-25T13:30Z --concurrency 3
-npx tsx scripts/research/fetch-trades.ts --from 2026-09-16T00:00Z --to 2026-09-25T13:30Z --concurrency 3
-# held-out backtest with real (cached, budget-capped) Jev calls; --write-calibration freezes src/edge/calibration.json
-npm run backtest -- --split 2026-09-21T00:00:00Z
-```
-
-Reports land in `data/research/report.md` (git-ignored).
 
 ## Disclaimer
 
