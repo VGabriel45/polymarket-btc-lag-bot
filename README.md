@@ -34,6 +34,14 @@ the start second, and otherwise does not trade.
 The lag bot (`src/lag/`, `scripts/lag/run.ts`) bets when Binance BTC moves before Polymarket's book catches up.
 It runs paper strategies side by side, serves a web dashboard, and can mirror one strategy with real orders.
 
+![Lag bot dashboard: balance](docs/screenshots/balance.png)
+
+![Lag bot dashboard: stats](docs/screenshots/stats.png)
+
+![Lag bot dashboard: settled bets and lag check](docs/screenshots/bets.png)
+
+*The web dashboard, showing a few days of paper trading on the Gap 20 strategy (paper money, October 2026).*
+
 ```bash
 npm run lag:paper                          # paper trading, TUI dashboard
 LAG_WEB_PORT=8080 npm run lag:paper        # plus a web view on :8080 (set LAG_WEB_PASSWORD on a server)
