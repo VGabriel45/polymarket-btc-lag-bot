@@ -59,8 +59,35 @@ npm run once                 # one paper tick
 npm test && npm run typecheck
 ```
 
-Live trading needs `LIVE_TRADING=1`, `WALLET_PVK`, and no `--dry-run`. **Not recommended**: see the research
-results in `docs/RESEARCH.md`.
+Live trading needs `LIVE_TRADING=1`, `WALLET_PVK`, and no `--dry-run`. **Not recommended**: in our research this
+strategy did not show a reliable edge after fees.
+
+## Lag bot (Binance-lead strategy)
+
+A second bot (`src/lag/`, `scripts/lag/run.ts`) bets when Binance BTC moves before Polymarket's book catches up.
+It runs paper strategies side by side, serves a web dashboard, and can mirror one strategy with real orders.
+
+```bash
+npm run lag:paper                          # paper trading, TUI dashboard
+LAG_WEB_PORT=8080 npm run lag:paper        # plus a web view on :8080 (set LAG_WEB_PASSWORD on a server)
+npm run lag:report                         # summary of recorded bets
+```
+
+Every setting is an environment variable, documented at the top of `scripts/lag/run.ts`. Real orders need
+`LAG_LIVE=dry` (sign, never send) or `LAG_LIVE=on`, plus `WALLET_PVK` and `POLYMARKET_FUNDER`. Kill switches and a
+`HALT` file stop live trading; see `src/lag/guard.ts`. Output goes to `data/` (git-ignored).
+
+## Security
+
+- Keys live only in `.env`, which is git-ignored. Never commit it, paste it, or copy it to a server you don't control.
+- Use a dedicated wallet holding only what you are willing to lose.
+- Check that Polymarket allows trading from your location (`src/lag/` asks its geoblock endpoint) and follow its terms.
+
+## Contributing
+
+Issues and pull requests are welcome. Run `npm test && npm run typecheck` before opening a PR.
+
+`vendor/polymarket-agent-skills/` is third-party reference documentation about Polymarket's APIs, included as is.
 
 ## Research / reproduce
 
@@ -76,4 +103,6 @@ Reports land in `data/research/report.md` (git-ignored).
 
 ## Disclaimer
 
-Experimental software. Not financial advice. You can lose money. Not affiliated with Polymarket or TypeSafe.
+Experimental software, provided as is under the MIT license (see `LICENSE`). Not financial advice. You can lose
+money. Not affiliated with Polymarket, Binance, Chainlink or TypeSafe. You are responsible for complying with the
+laws and platform terms that apply to you.

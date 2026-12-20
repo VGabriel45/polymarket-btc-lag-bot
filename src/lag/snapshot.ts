@@ -8,6 +8,7 @@ import type { FairSnapshot } from "./fair.js";
 import type { FillResult } from "./fill.js";
 import type { LagConfig, Side, SkipReason } from "./signal.js";
 import { windowEndMs, type LedgerRow, type Position } from "./store.js";
+import type { LiveStatus } from "./desk.js";
 
 export type ReasonCode = SkipReason | "SIGNAL" | "NO_DECISION";
 
@@ -130,6 +131,8 @@ export type LagSnapshot = {
   orderLatencyMs: number;
   /** Polymarket's own answer to "may this server's IP trade?" (polymarket.com/api/geoblock); null until it answers. */
   geoblock: { blocked: boolean; country: string | null; checkedAtMs: number } | null;
+  /** The live account's desk (null on paper strategies). */
+  live?: LiveStatus | null;
 };
 
 const DOWN_AFTER_MS = 30_000;

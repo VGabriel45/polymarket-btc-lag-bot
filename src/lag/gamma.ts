@@ -7,6 +7,7 @@ const GAMMA = "https://gamma-api.polymarket.com";
 
 export type WindowInfo = {
   slug: string;
+  conditionId: string;
   startMs: number;
   endMs: number;
   up: string;
@@ -36,6 +37,7 @@ export async function fetchWindow(startSec: number, windowSec = WINDOW_SEC): Pro
   const m = domainMarketFromGamma(data[0] as GammaEventWire, {});
   return {
     slug,
+    conditionId: m.conditionId,
     startMs: startSec * 1000,
     endMs: (startSec + windowSec) * 1000,
     up: m.bySide.UP.tokenId,

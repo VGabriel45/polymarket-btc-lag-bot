@@ -73,3 +73,30 @@ test("tick_size_change updates the token tick", () => {
   assert.equal(books.tick(UP), 0.001);
   assert.equal(books.tick(DOWN), 0.01);
 });
+
+test("tape: pruning keeps the version in effect at the cutoff and everything after, across compactions", async () => {
+  const { BookTape } = await import("../src/lag/book.js");
+  const tape = new BookTape();
+  const v = (rxMs: number) => ({ rxMs, exMs: null, bids: [], asks: [] });
+  for (let t = 0; t < 5_000; t++) { tape.push(v(t)); tape.prune(t - 1_000); }
+  assert.equal(tape.size, 1_001, "versions 3999..4999: the one in effect at the cutoff plus the 1,000 after it");
+  assert.equal(tape.at(3_998), null, "nothing is known before the oldest kept version");
+  assert.equal(tape.at(3_999)!.rxMs, 3_999);
+  assert.equal(tape.at(4_500.5)!.rxMs, 4_500);
+  assert.equal(tape.latest()!.rxMs, 4_999);
+});
+
+test("book: an update to one side reuses the other side's ladder, and a snapshot rebuilds both", async () => {
+  const { TokenBook } = await import("../src/lag/book.js");
+  const b = new TokenBook();
+  b.snapshot([{ price: 0.4, size: 1 }], [{ price: 0.6, size: 1 }]);
+  const s1 = b.state(1, null);
+  b.change("asks", 0.55, 2);
+  const s2 = b.state(2, null);
+  assert.equal(s2.bids, s1.bids, "untouched bids are shared");
+  assert.deepEqual(s2.asks.map((l) => l.price), [0.55, 0.6]);
+  assert.deepEqual(s1.asks.map((l) => l.price), [0.6], "an earlier version is never changed");
+  b.snapshot([{ price: 0.45, size: 1 }], [{ price: 0.5, size: 1 }]);
+  const s3 = b.state(3, null);
+  assert.deepEqual([s3.bids[0]!.price, s3.asks[0]!.price], [0.45, 0.5]);
+});

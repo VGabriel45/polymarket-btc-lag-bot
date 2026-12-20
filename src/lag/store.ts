@@ -25,9 +25,19 @@ export type Position = {
   site?: string;
   /** Bot's UP chance minus Polymarket's UP price when the bet was decided (bets before this field: see the signal). */
   gap?: number;
+  /** Live bets: the market's condition (to redeem a win) and the CLOB order. */
+  conditionId?: string;
+  orderId?: string;
+  /** The market's win chance for this bet when its window closed (last price seen while it traded), saved so the
+   * verdict and the sizing rule survive a restart in the minutes before Gamma's resolution. */
+  closeWinChance?: number;
+  /** Live bet found by reconciling an order with an unknown result: cost is shares x limit, an upper bound. */
+  costEstimated?: boolean;
 };
 
+/** Live rows keep their token, to tell from the wallet whether a win was already cashed in. */
 export type LedgerRow = Omit<Position, "tokenId"> & {
+  tokenId?: string;
   winner: Side;
   payoutUsd: number;
   pnlUsd: number;
@@ -94,6 +104,14 @@ export class LagStore {
     this.persist();
   }
 
+  /** Correct an open position, e.g. its shares after reading the wallet's token balance. */
+  updatePosition(id: string, patch: Partial<Omit<Position, "id">>): void {
+    const i = this.state.open.findIndex((p) => p.id === id);
+    if (i < 0) return;
+    this.state.open[i] = { ...this.state.open[i]!, ...patch };
+    this.persist();
+  }
+
   open(): readonly Position[] {
     return this.state.open;
   }
@@ -112,9 +130,9 @@ export class LagStore {
     for (const p of this.state.open.filter((x) => x.slug === o.slug)) {
       if (this.ledger.some((r) => r.id === p.id)) continue;
       const payoutUsd = p.side === o.winner ? p.shares : 0;
-      const { tokenId: _, ...rest } = p;
+      const { tokenId, ...rest } = p;
       const row: LedgerRow = {
-        ...rest, winner: o.winner, payoutUsd, pnlUsd: payoutUsd - p.costUsd, pnlPerShare: (payoutUsd - p.costUsd) / p.shares, settledAtMs: o.atMs,
+        ...rest, ...(p.conditionId ? { tokenId } : {}), winner: o.winner, payoutUsd, pnlUsd: payoutUsd - p.costUsd, pnlPerShare: (payoutUsd - p.costUsd) / p.shares, settledAtMs: o.atMs,
       };
       appendFileSync(this.path("ledger.jsonl"), `${JSON.stringify(row)}\n`);
       this.ledger.push(row);

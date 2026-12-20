@@ -1,11 +1,11 @@
 /**
- * Live paper test of the Binance-lead ("lag") edge. Paper only: no order code, no wallet, no .env.
+ * Live paper test of the Binance-lead ("lag") edge. Paper only unless LAG_LIVE is set (see the end of this list).
  *
  *   npm run lag:paper
  *   LAG_THETA=0.2 LAG_LATENCY_MS=250 LAG_SLIPPAGE=0.02 LAG_STAKE_USD=100 LAG_MAX_PER_WINDOW=1 LAG_OUT=data/lag-paper
  *   LAG_DURATION_SEC=1200   stop by itself after this many seconds (default: run until SIGINT)
  *   LAG_START_BALANCE=10000 LAG_STAKE_PCT=0.03   stake 3% of the balance per bet instead of a fixed LAG_STAKE_USD
- *   PORT or LAG_WEB_PORT=8080 [LAG_WEB_PASSWORD=...]   serve the live web view (Railway sets PORT)
+ *   PORT or LAG_WEB_PORT=8080 [LAG_WEB_PASSWORD=...]   serve the live web view (hosts that set PORT work too)
  *   LAG_LATENCY_MS=auto [LAG_LATENCY_EXTRA_MS=10]   paper order delay = measured CLOB round trip + extra (250 until measured)
  *   LAG_STAKE_REDUCED=0.005 LAG_LOSS_STREAK=3 LAG_REDUCED_BETS=2   after 3 straight losses bet 0.5% while losing, at most 2 bets, then back to LAG_STAKE_PCT
  *   LAG_MIN_LEFT=10 LAG_MAX_LEFT=290   only bet with this many seconds left in the window
@@ -17,16 +17,33 @@
  *   LAG_VARIANTS="gap15:0.15,gap20:0.20,btc15m:0.10:15"   more strategies on the same feeds, same settings but this
  *     trigger (and optionally window length in minutes, 5 or 15); each keeps its own bets in LAG_OUT-<key> and gets a
  *     tab in the web view
+ *   LAG_LIVE=dry|on   add a "live" strategy: the main strategy's signals as real orders on the wallet in WALLET_PVK
+ *     [POLYMARKET_FUNDER=0x... SIGNATURE_TYPE=3 POLYGON_RPC_URL=...] (read from the environment or ./.env). `dry` signs
+ *     orders and never sends them; `on` sends fill-and-kill buys (part fills kept, like paper). Bets, live.json and the HALT file sit in LAG_OUT-live.
+ *     Stop it by hand with `echo reason > LAG_OUT-live/HALT`; a kill switch writes the same file; delete it to resume.
+ *     LAG_LIVE_THETA=0.20   trigger of the live account (default: the main strategy's LAG_THETA)
+ *     LAG_LIVE_SLIPPAGE=0.10   live price cap above the ask seen (default: the main strategy's LAG_SLIPPAGE)
+ *     It trades by exactly the main strategy's rules (trigger, timing, limit, stake %, hour stakes, loss-streak sizing),
+ *     with the stake taken of the wallet's real value; a stake under Polymarket's $1 minimum is skipped.
+ *     LAG_LIVE_MAX_DAILY_LOSS_PCT=0.2 LAG_LIVE_MAX_LOSS_STREAK=10 LAG_LIVE_MAX_OPEN_PCT=0.35 LAG_LIVE_MAX_ORDERS_PER_DAY=300
+ *     LAG_LIVE_MAX_ERRORS=3 LAG_LIVE_MAX_DRIFT_USD=2   kill switches
+ *     LAG_LIVE_START_BALANCE=100   what you deposited, for the dashboard's balance and drawdown only
  *   --headless or LAG_HEADLESS=1   one console line per second instead of the dashboard (the default off a TTY)
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import React from "react";
 import { render, type Instance } from "ink";
-import { LagEngine } from "../../src/lag/engine.js";
+import { LagEngine, type EngineOptions } from "../../src/lag/engine.js";
+import { LiveDesk, type LiveMode } from "../../src/lag/desk.js";
+import { DEFAULT_LIMITS, type LiveLimits } from "../../src/lag/guard.js";
+import { ClobTrader } from "../../src/lag/trader.js";
+import { loadDotEnv } from "../../src/loadEnv.js";
 import { startWeb } from "../../src/lag/web.js";
 import { DEFAULT_CONFIG, type LagConfig } from "../../src/lag/signal.js";
 import { LagApp, type LagFrame } from "../../src/tui/LagApp.js";
+
+loadDotEnv();
 
 function envNum(name: string, dflt: number, ok: (x: number) => boolean): number {
   const raw = process.env[name];
@@ -75,7 +92,7 @@ const out = resolve(process.env.LAG_OUT || "data/lag-paper");
 const variants = (process.env.LAG_VARIANTS ?? "").split(",").filter(Boolean).map((v) => {
   const [key, theta, minutes = "5"] = v.split(":");
   const t = Number(theta), windowSec = Number(minutes) * 60;
-  if (!key || !/^[a-z0-9-]+$/.test(key) || !(t > 0 && t < 1) || (windowSec !== 300 && windowSec !== 900))
+  if (!key || key === "live" || !/^[a-z0-9-]+$/.test(key) || !(t > 0 && t < 1) || (windowSec !== 300 && windowSec !== 900))
     throw new Error(`LAG_VARIANTS entry "${v}" should look like gap15:0.15 or btc15m:0.10:15`);
   // Keep the same margins from the window's start and end as the 5m settings.
   return { key, cfg: { ...cfg, theta: t, windowSec, maxLeftSec: windowSec - (cfg.windowSec - cfg.maxLeftSec) }, outDir: `${out}-${key}` };
@@ -95,16 +112,46 @@ const log = headless
     };
 log(`lag paper: out=${out} ${JSON.stringify(cfg)}${durationSec ? ` duration=${durationSec}s` : ""}`);
 for (const v of variants) log(`strategy ${v.key}: theta=${v.cfg.theta} window=${v.cfg.windowSec}s out=${v.outDir}`);
+const live = liveAccount();
+function liveAccount(): EngineOptions["live"] {
+  const mode = (process.env.LAG_LIVE || "off").toLowerCase();
+  if (mode === "off") return undefined;
+  if (mode !== "dry" && mode !== "on") throw new Error(`LAG_LIVE must be off|dry|on, got ${mode}`);
+  const pk = process.env.WALLET_PVK?.trim();
+  if (!pk) throw new Error("LAG_LIVE needs WALLET_PVK");
+  const lim = (name: string, key: keyof LiveLimits) => envNum(name, DEFAULT_LIMITS[key], (x) => x > 0);
+  const limits: LiveLimits = {
+    maxDailyLossPct: lim("LAG_LIVE_MAX_DAILY_LOSS_PCT", "maxDailyLossPct"),
+    maxLossStreak: lim("LAG_LIVE_MAX_LOSS_STREAK", "maxLossStreak"),
+    maxOpenPct: lim("LAG_LIVE_MAX_OPEN_PCT", "maxOpenPct"),
+    maxOrdersPerDay: lim("LAG_LIVE_MAX_ORDERS_PER_DAY", "maxOrdersPerDay"),
+    maxErrors: lim("LAG_LIVE_MAX_ERRORS", "maxErrors"),
+    maxDriftUsd: lim("LAG_LIVE_MAX_DRIFT_USD", "maxDriftUsd"),
+  };
+  const trader = new ClobTrader({
+    privateKey: pk, funder: process.env.POLYMARKET_FUNDER?.trim() || undefined, rpcUrl: process.env.POLYGON_RPC_URL || undefined,
+    signatureType: envNum("SIGNATURE_TYPE", 3, (x) => [0, 1, 2, 3].includes(x)), dry: mode === "dry",
+    ...(process.env.POLYMARKET_BUILDER_API_KEY ? { builder: {
+      key: process.env.POLYMARKET_BUILDER_API_KEY.trim(), secret: process.env.POLYMARKET_BUILDER_SECRET?.trim() ?? "", passphrase: process.env.POLYMARKET_BUILDER_PASSPHRASE?.trim() ?? "",
+    } } : {}),
+  });
+  const liveCfg: LagConfig = {
+    ...cfg, theta: envNum("LAG_LIVE_THETA", cfg.theta, (x) => x > 0 && x < 1), slippage: envNum("LAG_LIVE_SLIPPAGE", cfg.slippage, (x) => x >= 0 && x < 1),
+    startBalanceUsd: envNum("LAG_LIVE_START_BALANCE", 100, (x) => x > 0),
+  };
+  log(`strategy live: ${mode === "on" ? "REAL ORDERS" : "dry run (signed, not sent)"} theta=${liveCfg.theta} out=${out}-live ${JSON.stringify(limits)}`);
+  return { key: "live", cfg: liveCfg, outDir: `${out}-live`, desk: (store) => new LiveDesk(store, trader, limits, { mode: mode as LiveMode, now: Date.now, log }) };
+}
 const webPort = Number(process.env.LAG_WEB_PORT || process.env.PORT || 0);
 // Only the terminal view wants a snapshot pushed 4x a second; the web view builds one per request.
 let started = false;
 const engine = new LagEngine(cfg, out, {
-  log, record: process.env.LAG_RECORD === "1", variants,
+  log, record: process.env.LAG_RECORD === "1", variants, live,
   onSnapshot: headless ? undefined : (snap) => emit?.({ snap, log: logTail }),
 });
 const nameOf = (c: LagConfig) => `${c.windowSec === 300 ? "" : `${c.windowSec / 60}m `}Gap ${Math.round(c.theta * 100)}`;
 if (webPort > 0) startWeb(webPort, engine.strategies().map(({ key, cfg: c }) => ({
-  key, name: nameOf(c),
+  key, name: key === "live" ? `Live ${nameOf(c)}` : nameOf(c),
   snapshot: () => (started ? engine.snapshot(undefined, key) : null),
   ledger: () => engine.ledger(key), signals: () => engine.signals(key), outcomes: () => engine.outcomes(key), series: () => engine.chartSeries(key),
 })), process.env.LAG_WEB_PASSWORD || null, log, process.env.LAG_NAME || "Lag Bot");

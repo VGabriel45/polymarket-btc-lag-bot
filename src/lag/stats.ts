@@ -11,6 +11,14 @@ export type LedgerStats = {
   currentStreak: number;
   worstUsd: number | null;
   bestUsd: number | null;
+  /** Mean profit of a winning bet and mean loss of a losing one (negative), in dollars; null with none of that kind. */
+  avgWinUsd: number | null;
+  avgLossUsd: number | null;
+  /** Mean profit over every bet: what the strategy makes per bet. */
+  avgPnlUsd: number | null;
+  /** Profit per dollar staked on winning bets. A loss always costs its whole stake, so the strategy breaks even at a
+   * win rate of 1 / (1 + this), whatever the bet sizes. */
+  winPerDollar: number | null;
 };
 
 export function ledgerStats(rows: readonly LedgerRow[], startBalanceUsd: number): LedgerStats {
@@ -28,6 +36,9 @@ export function ledgerStats(rows: readonly LedgerRow[], startBalanceUsd: number)
     longestLose = Math.max(longestLose, lose);
   }
   const pnls = rows.map((r) => r.pnlUsd);
+  const wins = rows.filter((r) => r.pnlUsd > 0), losses = rows.filter((r) => r.pnlUsd <= 0);
+  const sum = (xs: readonly LedgerRow[], f: (r: LedgerRow) => number) => xs.reduce((s, r) => s + f(r), 0);
+  const winCost = sum(wins, (r) => r.costUsd);
   return {
     maxDrawdownUsd: maxDd,
     maxDrawdownPct: maxDdPct,
@@ -36,5 +47,9 @@ export function ledgerStats(rows: readonly LedgerRow[], startBalanceUsd: number)
     currentStreak: win > 0 ? win : lose > 0 ? -lose : 0,
     worstUsd: pnls.length ? Math.min(...pnls) : null,
     bestUsd: pnls.length ? Math.max(...pnls) : null,
+    avgWinUsd: wins.length ? sum(wins, (r) => r.pnlUsd) / wins.length : null,
+    avgLossUsd: losses.length ? sum(losses, (r) => r.pnlUsd) / losses.length : null,
+    avgPnlUsd: rows.length ? sum(rows, (r) => r.pnlUsd) / rows.length : null,
+    winPerDollar: winCost > 0 ? sum(wins, (r) => r.pnlUsd) / winCost : null,
   };
 }

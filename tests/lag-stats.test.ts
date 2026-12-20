@@ -22,5 +22,20 @@ test("drawdown from the running high and streaks follow settlement order, not ro
 
 test("current streak is negative while losing, and empty ledger is all zeros", () => {
   assert.equal(ledgerStats([row(1, 50), row(2, -10), row(3, -10)], 0).currentStreak, -2);
-  assert.deepEqual(ledgerStats([], 500), { maxDrawdownUsd: 0, maxDrawdownPct: 0, longestLosingStreak: 0, longestWinningStreak: 0, currentStreak: 0, worstUsd: null, bestUsd: null });
+  assert.deepEqual(ledgerStats([], 500), {
+    maxDrawdownUsd: 0, maxDrawdownPct: 0, longestLosingStreak: 0, longestWinningStreak: 0, currentStreak: 0, worstUsd: null, bestUsd: null,
+    avgWinUsd: null, avgLossUsd: null, avgPnlUsd: null, winPerDollar: null,
+  });
+});
+
+test("average win and loss in dollars, and profit per dollar staked on wins", () => {
+  const rows = [
+    { ...row(1, 150), costUsd: 100 }, { ...row(2, 30), costUsd: 20 },
+    { ...row(3, -100), costUsd: 100 }, { ...row(4, -20), costUsd: 20 }, { ...row(5, -60), costUsd: 60 },
+  ];
+  const s = ledgerStats(rows, 1000);
+  assert.equal(s.avgWinUsd, 90);
+  assert.equal(s.avgLossUsd, -60);
+  assert.equal(s.avgPnlUsd, 0);
+  assert.equal(s.winPerDollar, 1.5, "$180 won on $120 staked; breaks even at a 40% win rate");
 });

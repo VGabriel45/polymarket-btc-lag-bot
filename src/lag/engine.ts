@@ -1,7 +1,8 @@
 /**
  * Event-driven paper test of the Binance-lead edge. Feeds push into the book registry and the fair store; a
  * throttled Binance-driven evaluation runs the pure gate; a signal is priced against the book in effect at
- * decision + latency (plus 1s and 3s shadows) and followed for 30s. Paper only: there is no order code here.
+ * decision + latency (plus 1s and 3s shadows) and followed for 30s. Paper only, except the optional live account:
+ * it sends its signals to a LiveDesk as real orders and books what Polymarket fills, with the paper price kept beside it.
  */
 import { resolveBeat, type BeatSource } from "../edge/beat.js";
 import { TAKER_FEE_RATE } from "../edge/settle.js";
@@ -18,7 +19,10 @@ import { ledgerStats } from "./stats.js";
 import {
   feedsOf, headlessLine, lagCheckOf, summarizeLedger, viewPosition, withVerdict, type Activity, type LagSnapshot, type SignalOutcome, type WindowView,
 } from "./snapshot.js";
-import { LagStore, settleDue, windowEndMs, type LedgerRow } from "./store.js";
+import { LagStore, settleDue, windowEndMs, type LedgerRow, type Position } from "./store.js";
+import type { LiveDesk, LiveResult } from "./desk.js";
+import { CASH_MARGIN } from "./guard.js";
+import { within } from "./deadline.js";
 
 export type EngineOptions = {
   /** Text lines: event lines and, in headless mode, the per-second console line. */
@@ -30,6 +34,8 @@ export type EngineOptions = {
   record?: boolean;
   /** More strategies on the same feeds, each with its own config, data folder, balance and bets. */
   variants?: { key: string; cfg: LagConfig; outDir: string }[];
+  /** The live account: real orders through the desk, at the desk's fixed stake. */
+  live?: { key: string; cfg: LagConfig; outDir: string; desk: (store: LagStore) => LiveDesk };
 };
 
 const PUBLISH_EVERY_MS = 250;
@@ -47,6 +53,7 @@ const SAMPLE_EVERY_MS = 100;
 const SUBSCRIBE_AHEAD_MS = 20_000;
 const DROP_AFTER_END_MS = 40_000;
 const SETTLE_EVERY_MS = 15_000;
+const LIVE_TICK_MS = 60_000;
 const SHADOW_MS = [100, 150, 250, 500, 1_000, 3_000] as const;
 const FOLLOW_SEC = [1, 2, 3, 5, 10, 30] as const;
 
@@ -80,6 +87,11 @@ type SignalRecord = {
   fill?: { fill: FillResult; book: ArrivalBook; arrivalMs: number };
   shadow: Record<string, { fill: FillResult; book: ArrivalBook; arrivalMs: number }>;
   followUpMid: Record<string, number | null>;
+  /** Live account only: what Polymarket did with the real order (`fill` is then the paper estimate). */
+  live?: LiveResult;
+  /** Live fill: the first trade the market feed showed on our token after the order went out, stamped by Polymarket.
+   * matchMs = Polymarket's trade time minus our send time: where in the order's round trip the match happened. */
+  liveMatch?: { matchMs: number | null; seenMs: number; price: number; size: number; exact: boolean } | null;
   complete?: boolean;
 };
 
@@ -103,7 +115,13 @@ class Account {
   readonly activity: Activity[] = [];
   /** Signals of earlier runs plus this run's, for the lag check. */
   readonly signalHistory: SignalOutcome[];
+  /** Each open bet's win chance from the last second its book had a price. */
   readonly lastWinChance = new Map<string, number>();
+
+  /** The last win chance known for an open bet: this run's last price, else the one saved when its window closed. */
+  lastChance(p: Position): number | null {
+    return this.lastWinChance.get(p.id) ?? p.closeWinChance ?? null;
+  }
   /** Gap at decision by signal id, for bets placed before positions carried it. */
   readonly gapById = new Map<string, number>();
   /** Gamma winners by slug, for valuing shadow fills; refreshed when windows settle. */
@@ -111,9 +129,11 @@ class Account {
   lastDecision: Decision | null = null;
   lastDecisionMs = 0;
   readonly counts = { signals: 0, filled: 0, missed: 0, settled: 0, events: 0 };
+  readonly desk: LiveDesk | null;
 
-  constructor(readonly key: string, readonly cfg: LagConfig, readonly outDir: string, record: boolean) {
+  constructor(readonly key: string, readonly cfg: LagConfig, readonly outDir: string, record: boolean, desk?: (store: LagStore) => LiveDesk) {
     this.store = new LagStore(outDir, record);
+    this.desk = desk?.(this.store) ?? null;
     this.winners = new Map(this.store.outcomeRows().map((o) => [o.slug, o.winner] as const));
     const sigs = this.store.signalRows<SignalOutcome & { id?: string; gap?: number }>();
     this.signalHistory = sigs;
@@ -162,6 +182,8 @@ export class LagEngine {
   private lastSampledRx = 0;
   private lastTrade: { price: number; eventMs: number; tradeMs: number; rxMs: number } | null = null;
   private lastClobRx = 0;
+  /** Recent trades on subscribed tokens, to time live fills against Polymarket's own trade stamps. */
+  private recentTrades: { assetId: string; exMs: number | null; rxMs: number; price: number; size: number }[] = [];
   private rtt: number[] = [];
   private geo: LagSnapshot["geoblock"] = null;
   private lat: LatBucket = { binanceTrade: [], clob: [], chainlinkSpot: [], chainlinkTwap: [] };
@@ -181,6 +203,7 @@ export class LagEngine {
     this.startedAtMs = now();
     this.main = new Account("main", cfg, outDir, opts.record ?? true);
     this.accounts = [this.main, ...(opts.variants ?? []).map((v) => new Account(v.key, v.cfg, v.outDir, false))];
+    if (opts.live) this.accounts.push(new Account(opts.live.key, opts.live.cfg, opts.live.outDir, false, opts.live.desk));
     for (const a of this.accounts)
       if (!this.markets.has(a.cfg.windowSec)) this.markets.set(a.cfg.windowSec, { windowSec: a.cfg.windowSec, windows: new Map(), series: [] });
     this.bn = new BinanceFeed({ onMsg: (m, rx) => this.onBinance(m, rx), onStatus: (s) => this.status("binance", s) }, now);
@@ -209,6 +232,11 @@ export class LagEngine {
     void this.measureClock();
     void this.probeOrderRtt();
     void this.checkGeoblock();
+    for (const a of this.accounts) if (a.desk) {
+      void a.desk.start();
+      const desk = a.desk;
+      this.intervals.push(setInterval(() => void desk.tick(), LIVE_TICK_MS));
+    }
     this.bn.start();
     this.rtds.start();
     this.clob.start();
@@ -365,6 +393,8 @@ export class LagEngine {
       if (ev.kind !== "trade") continue;
       const who = this.assetSide.get(ev.assetId);
       if (who) this.event({ k: "pt", rx: rxMs, ex: ev.exMs, w: who.start, s: who.side, px: ev.price, sz: ev.size, side: ev.side });
+      this.recentTrades.push({ assetId: ev.assetId, exMs: ev.exMs, rxMs, price: ev.price, size: ev.size });
+      if (this.recentTrades.length > 500) this.recentTrades.splice(0, this.recentTrades.length - 500);
     }
     for (const [assetId, state] of touched) {
       const who = this.assetSide.get(assetId);
@@ -408,13 +438,21 @@ export class LagEngine {
   /** Results the sizing rule sees: settled bets, then bets whose window is over and whose market already shows the
    * winner (Polymarket publishes the official result 5-10 minutes later, after the next bet). */
   private sizingResults(a: Account, nowMs: number): boolean[] {
-    const settled = a.ledger().map((r) => r.pnlUsd > 0);
+    const done = a.ledger().map((r) => ({ t: r.openedAtMs, won: r.pnlUsd > 0 }));
+    const pending: Position[] = [...a.store.open()];
+    // Live bets skipped for being under $1 count as the paper rule would have seen them: Gamma's winner once known,
+    // else the market's verdict like an open bet. Without this the 0.5% after a loss, always under $1 on a small
+    // wallet, would never produce the result that returns the stake to full size.
+    for (const s of a.desk?.sizingSkips() ?? []) {
+      const winner = a.winners.get(s.slug);
+      if (winner) done.push({ t: s.atMs, won: winner === s.side });
+      else pending.push({ ...s, shares: 0, avgPrice: 0, costUsd: 0, feeUsd: 0, openedAtMs: s.atMs, signalId: s.id });
+    }
+    const settled = done.sort((x, y) => x.t - y.t).map((x) => x.won);
     const ended: (boolean | null)[] = [];
-    for (const p of [...a.store.open()].sort((x, y) => x.openedAtMs - y.openedAtMs)) {
+    for (const p of pending.sort((x, y) => x.openedAtMs - y.openedAtMs)) {
       const now = viewPosition(p, nowMs, this.books.latest(p.tokenId)).winChance;
-      // The window's book empties when it ends, so the last price seen while it traded is the market's verdict.
-      if (now != null) a.lastWinChance.set(p.id, now);
-      if (windowEndMs(p.slug) <= nowMs) ended.push(provisionalWon(now ?? a.lastWinChance.get(p.id) ?? null));
+      if (windowEndMs(p.slug) <= nowMs) ended.push(provisionalWon(now ?? a.lastChance(p)));
     }
     const known: boolean[] = [];
     for (const won of ended) { if (won == null) break; known.push(won); }
@@ -462,12 +500,20 @@ export class LagEngine {
     const tick = this.books.tick(tokenId);
     const limit = limitPrice(d.decisionAsk, cfg.slippage, tick);
     const feeRate = info.feeRate ?? TAKER_FEE_RATE;
+    const pct = stakePctAt(cfg, nowMs, stakePctFor(cfg, this.sizingResults(a, nowMs)));
+    // The live account sizes with the same rule on its real value; fees are paid on top, so it keeps that room in cash.
+    const stake = a.desk
+      ? stakeFor({ ...cfg, stakePct: pct }, a.desk.equityUsd() ?? 0, (a.desk.cashUsd() ?? 0) / CASH_MARGIN)
+      : stakeFor({ ...cfg, stakePct: pct }, a.balance(), a.cash());
+    // The real order goes out first: everything below is bookkeeping.
+    const live = a.desk?.place(
+      { id, slug: info.slug, side: d.side, tokenId, conditionId: info.conditionId, limit, tick, feeRate, gap: d.gap, signalId: id, stakeUsd: +stake.toFixed(2) },
+      this.geo?.blocked ?? null,
+    );
     const upState = this.books.latest(info.up), downState = this.books.latest(info.down);
     const ownState = d.side === "UP" ? upState : downState;
     const withRx = (s: BookState | null) => ({ ...topOf(s), rxMs: s?.rxMs ?? null });
     const cl = this.fair.latestChainlink(nowMs);
-    const pct = stakePctAt(cfg, nowMs, stakePctFor(cfg, this.sizingResults(a, nowMs)));
-    const stake = stakeFor({ ...cfg, stakePct: pct }, a.balance(), a.cash());
     const latency = this.orderLatencyMs(a);
     const sig: SignalRecord = {
       id, slug: info.slug, side: d.side, decidedAtMs: nowMs, secondsLeft: d.fair.secondsLeft, gap: d.gap, fair: d.fair,
@@ -485,6 +531,7 @@ export class LagEngine {
     a.counts.signals++;
     this.log(`${tag}SIGNAL ${id} ${d.side} left=${d.fair.secondsLeft.toFixed(1)}s fair=${d.fair.fair.toFixed(3)} upMid=${d.upMid.toFixed(3)} gap=${fmtSigned(d.gap)} ask=${d.decisionAsk} limit=${limit}`);
     this.note(a, { kind: "SIGNAL", atMs: nowMs, id, side: d.side, gap: d.gap, ask: d.decisionAsk, limit });
+    if (live) void live.then((r) => this.onLive(a, sig, r), (e) => this.log(`${tag}LIVE ${id} desk error ${String(e)}`));
 
     const priceAt = (delayMs: number) => {
       const arrivalMs = nowMs + delayMs;
@@ -494,6 +541,7 @@ export class LagEngine {
     this.later(nowMs + latency + 5 - this.now(), () => {
       const r = priceAt(latency);
       sig.fill = r;
+      if (a.desk) return;
       if (r.fill.status === "FILLED") {
         a.counts.filled++;
         a.store.addPosition({
@@ -524,8 +572,54 @@ export class LagEngine {
     });
   }
 
+  /** What the live desk did with a signal: a real fill is a bet; anything else is logged and shown as activity. */
+  private onLive(a: Account, sig: SignalRecord, r: LiveResult): void {
+    sig.live = r;
+    const tag = this.tag(a);
+    if (r.kind === "FILLED") {
+      const p = r.position;
+      a.counts.filled++;
+      this.log(`${tag}LIVE FILL ${sig.id} ${p.side} ${p.shares} @ ${p.avgPrice.toFixed(4)} cost $${p.costUsd.toFixed(2)} in ${r.ackMs - r.sentMs}ms (sign ${r.signMs} post ${r.postMs})`);
+      this.note(a, { kind: "FILLED", atMs: r.ackMs, id: sig.id, side: p.side, shares: p.shares, avgPrice: p.avgPrice, costUsd: p.costUsd, partial: false });
+      // The trade event usually lands before the order's answer; look again a little later in case it did not.
+      this.later(1_500, () => {
+        const t = this.recentTrades.find((x) => x.assetId === p.tokenId && x.rxMs >= r.sentMs - 50 && x.rxMs <= r.ackMs + 1_500);
+        sig.liveMatch = t ? {
+          matchMs: t.exMs == null ? null : t.exMs - r.sentMs, seenMs: t.rxMs - r.sentMs, price: t.price, size: t.size,
+          exact: Math.abs(t.price - p.avgPrice) < 0.0051 && Math.abs(t.size - p.shares) < 0.02,
+        } : null;
+        this.log(`${tag}LIVE MATCH ${sig.id} ${t ? `Polymarket stamped the trade at +${sig.liveMatch!.matchMs ?? "?"}ms, feed showed it at +${sig.liveMatch!.seenMs}ms (${t.size} @ ${t.price}${sig.liveMatch!.exact ? ", ours" : ", maybe ours"})` : "no trade seen on the feed"}; order answered at +${r.ackMs - r.sentMs}ms`);
+      });
+      return;
+    }
+    if (r.kind === "NO_FILL" || r.kind === "UNKNOWN") a.counts.missed++;
+    const text = r.kind === "NO_FILL" ? `NO_FILL ${r.reason} (sign ${r.signMs}ms post ${r.postMs}ms)`
+      : r.kind === "SKIPPED" || r.kind === "HALTED" ? `${r.kind} ${r.reason}`
+      : r.kind === "UNKNOWN" ? `UNKNOWN ${r.error}` : `DRY signed in ${r.ackMs - r.sentMs}ms`;
+    this.log(`${tag}LIVE ${sig.id} ${text}`);
+    this.note(a, { kind: "FEED", atMs: this.now(), feed: "live", text: `${sig.side} ${text}` });
+  }
+
+  /** Every second, for every strategy: note each open bet's market price while its book has one (the book empties when
+   * the window ends, so the last price seen is the market's verdict), and save it on the bet once its window closes. */
+  private markOpenBets(nowMs: number): void {
+    for (const a of this.accounts) for (const p of a.store.open()) {
+      const chance = viewPosition(p, nowMs, this.books.latest(p.tokenId)).winChance;
+      if (chance != null) a.lastWinChance.set(p.id, chance);
+      const last = a.lastWinChance.get(p.id);
+      if (windowEndMs(p.slug) <= nowMs && last != null && p.closeWinChance == null) a.store.updatePosition(p.id, { closeWinChance: last });
+    }
+    // Live bets skipped for being under $1 count for sizing too, so their market price is followed the same way.
+    for (const a of this.accounts) for (const s of a.desk?.sizingSkips() ?? []) {
+      if (a.winners.has(s.slug)) continue;
+      const chance = midOf(this.books.latest(s.tokenId)) ?? topOf(this.books.latest(s.tokenId)).bid;
+      if (chance != null) a.lastWinChance.set(s.id, chance);
+    }
+  }
+
   private everySecond(): void {
     const nowMs = this.now();
+    this.markOpenBets(nowMs);
     const held = new Set(this.accounts.flatMap((a) => a.store.open().map((p) => p.tokenId)));
     for (const m of this.markets.values()) {
       const cur = windowStartSec(nowMs, m.windowSec);
@@ -586,6 +680,7 @@ export class LagEngine {
         this.assetSide.set(info.up, { start: startSec, side: "UP" });
         this.assetSide.set(info.down, { start: startSec, side: "DOWN" });
         this.clob.subscribe([info.up, info.down]);
+        for (const a of this.accounts) if (a.desk && a.cfg.windowSec === m.windowSec) void a.desk.warm([info.up, info.down]);
         this.event({ k: "win", rx: this.now(), slug: info.slug, up: info.up, down: info.down, feeRate: info.feeRate });
       },
       (e) => this.log(`[gamma] ${String(e instanceof Error ? e.message : e).slice(0, 100)}`),
@@ -624,10 +719,11 @@ export class LagEngine {
     try {
       for (const a of this.accounts) {
         const rows = await settleDue(a.store, this.now(), async (slug) => {
-          const i = await fetchWindow(startSecOfSlug(slug), windowSecOfSlug(slug));
+          const i = await within(fetchWindow(startSecOfSlug(slug), windowSecOfSlug(slug)), 15_000, `resolve ${slug}`);
           return i.winner ? { slug, winner: i.winner, priceToBeat: i.priceToBeat, finalPrice: i.finalPrice } : null;
         });
         for (const r of rows) this.logSettle(a, r);
+        a.desk?.onSettled(rows);
         a.winners = new Map(a.store.outcomeRows().map((o) => [o.slug, o.winner] as const));
       }
     } finally {
@@ -641,24 +737,34 @@ export class LagEngine {
     this.note(a, settleActivity(r));
   }
 
+  /** Paper: the configured start. Live: whatever makes start + settled P&L equal the wallet's real worth, so the
+   * dashboard's balance is real money and deposits count as starting money, not profit. */
+  private startBalance(a: Account): number {
+    const worth = a.desk?.equityUsd();
+    if (worth == null) return a.cfg.startBalanceUsd;
+    return worth - a.store.ledgerRows().reduce((s, r) => s + r.pnlUsd, 0);
+  }
+
   /** The live view of one strategy (the main one by default); feeds, window prices and speed are shared. */
   snapshot(nowMs = this.now(), key?: string): LagSnapshot {
     const a = this.account(key), m = this.marketOf(a);
     const w = this.current(m, nowMs);
     const cl = this.fair.latestChainlink(nowMs);
+    const cfg = { ...a.cfg, startBalanceUsd: this.startBalance(a) };
     return {
       atMs: nowMs,
       startedAtMs: this.startedAtMs,
       outDir: a.outDir,
-      cfg: a.cfg,
+      cfg,
       feeds: feedsOf({
         binance: this.lastTicker ? nowMs - this.lastTicker.rxMs : null,
         chainlink: cl ? nowMs - cl.tsMs : null,
         book: this.lastClobRx ? nowMs - this.lastClobRx : null,
       }, this.cfg),
       window: w && this.windowView(a, m, w, nowMs, cl?.value ?? null),
-      positions: a.store.open().map((p) => withVerdict(viewPosition(a.withGap(p), nowMs, this.books.latest(p.tokenId)), a.lastWinChance.get(p.id) ?? null)),
-      results: summarizeLedger(a.store.ledgerRows(), a.cfg.startBalanceUsd),
+      positions: a.store.open().map((p) => withVerdict(viewPosition(a.withGap(p), nowMs, this.books.latest(p.tokenId)), a.lastChance(p))),
+      results: summarizeLedger(a.store.ledgerRows(), cfg.startBalanceUsd),
+      live: a.desk?.status() ?? null,
       lagCheck: lagCheckOf([...a.signalHistory, ...a.pending.values()], this.orderLatencyMs(a), a.winners),
       activity: [...a.activity],
       counts: { signals: a.counts.signals, filled: a.counts.filled, missed: a.counts.missed, settled: a.counts.settled },

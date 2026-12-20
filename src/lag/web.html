@@ -24,6 +24,7 @@
   .top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-bottom: 18px; }
   .brand { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; margin-right: auto; }
   .brand h1 { font: 400 28px/1 var(--serif); margin: 0; letter-spacing: -.01em; }
+  .paper.real { color: var(--down); border-color: var(--down); background: #3a1a1d; }
   .paper { font-size: 12px; font-weight: 600; color: var(--amber); border: 1px solid #5b4720; background: #2a2214; padding: 2px 9px; border-radius: 999px; white-space: nowrap; }
   .uptime { color: var(--fog); font-size: 13px; }
   .pills { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -172,7 +173,7 @@ function usePoll(url, ms) {
 function Top({ snap }) {
   const geo = snap.geoblock;
   return html`<header className="top">
-    <div className="brand"><h1>__BOT_NAME__</h1><span className="paper">Paper money</span><span className="uptime">running ${dur(snap.atMs - snap.startedAtMs)}</span></div>
+    <div className="brand"><h1>__BOT_NAME__</h1>${snap.live?.mode === "on" ? html`<span className="paper real">Real money</span>` : html`<span className="paper">${snap.live ? "Dry run" : "Paper money"}</span>`}<span className="uptime">running ${dur(snap.atMs - snap.startedAtMs)}</span></div>
     <div className="pills">
       ${Object.entries(snap.feeds).map(([k, f]) => html`<span className="pill" key=${k} title=${`${FEED[k]} feed is ${f.state}`}>
         <span className="dot" style=${{ background: DOT[f.state] }}></span><b>${FEED[k]}</b>${age(f.ageMs)}</span>`)}
@@ -273,12 +274,15 @@ function Window({ snap, reasonText }) {
 function Strip({ snap, stats }) {
   const r = snap.results, s = stats.currentStreak, n = Math.abs(s);
   const cell = (k, v, sub, cls = "") => html`<div><div className="k">${k}</div>${M(v, "v " + cls)}<div className="s">${sub}</div></div>`;
+  const R = stats.winPerDollar, breakEven = R == null ? null : 1 / (1 + R);
   return html`<div className="strip">
-    ${cell("Win rate", r.winRate == null ? "—" : pct(r.winRate), `${r.wins} won, ${r.losses} lost of ${r.trades}`)}
+    ${cell("Average win", stats.avgWinUsd == null ? "—" : sUsd(stats.avgWinUsd), `${r.wins} wins · ${R == null ? "—" : sUsd(R)} per $1 staked`, "good")}
+    ${cell("Average loss", stats.avgLossUsd == null ? "—" : sUsd(stats.avgLossUsd), `${r.losses} losses · the whole stake`, "bad")}
+    ${cell("Average per bet", stats.avgPnlUsd == null ? "—" : sUsd(stats.avgPnlUsd),
+      r.winRate == null ? "" : `won ${pct(r.winRate)} · breaks even at ${breakEven == null ? "—" : pct(breakEven)}`, tone(stats.avgPnlUsd ?? 0))}
     ${cell("Max drawdown", stats.maxDrawdownUsd ? "-" + usd(stats.maxDrawdownUsd) : "$0.00", `${pct(stats.maxDrawdownPct, 1)} below the peak`, stats.maxDrawdownUsd ? "bad" : "")}
-    ${cell("Current streak", s === 0 ? "—" : `${n} ${s > 0 ? (n === 1 ? "win" : "wins") : (n === 1 ? "loss" : "losses")}`, "in a row", tone(s))}
-    <div><div className="k">Longest streaks</div><span className="v"><span className="good">${stats.longestWinningStreak} wins</span> <span className="dim">/</span> <span className="bad">${stats.longestLosingStreak} losses</span></span><div className="s">in a row, all time</div></div>
-    ${cell("Best bet", stats.bestUsd == null ? "—" : sUsd(stats.bestUsd), stats.worstUsd == null ? "" : `Worst ${sUsd(stats.worstUsd)}`, "good")}
+    ${cell("Current streak", s === 0 ? "—" : `${n} ${s > 0 ? (n === 1 ? "win" : "wins") : (n === 1 ? "loss" : "losses")}`,
+      `longest ${stats.longestWinningStreak} wins / ${stats.longestLosingStreak} losses`, tone(s))}
   </div>`;
 }
 
@@ -449,6 +453,15 @@ function LagCheck({ l }) {
   </section>`;
 }
 
+function Live({ l }) {
+  const money = (x) => (x == null ? "—" : usd(x));
+  return html`<div className=${l.halt ? "banner" : "panel"} style=${{ marginBottom: "14px" }}>
+    <b>${l.mode === "on" ? "Live, real money" : "Live dry run"}</b>${l.halt ? html` · STOPPED: ${l.halt}. Delete the HALT file to resume.` : " · Gap 10's rules"}
+    <span className="dim"> · worth ${money(l.equityUsd)} · wallet cash ${money(l.cashUsd)} (ledger expects ${money(l.expectedCashUsd)}) · ${l.ordersToday} orders today
+      ${l.inDoubt ? ` · ${l.inDoubt} unknown` : ""}${l.redeemQueue ? ` · ${l.redeemQueue} to redeem` : ""}${l.errorStreak ? ` · ${l.errorStreak} errors in a row` : ""}</span>
+  </div>`;
+}
+
 function Tabs({ envs, env, pick }) {
   return html`<nav className="tabs" role="tablist" aria-label="Strategy">
     ${envs.map((e) => html`<button key=${e.key} role="tab" className="tab" aria-selected=${e.key === env} onClick=${() => pick(e.key)}>
@@ -483,13 +496,14 @@ function Board({ env, tabs }) {
     ${tabs}
     ${bad.length > 0 && html`<div className="banner">${bad.join(", ")}. The bot won't bet until the feed recovers.</div>`}
     ${err && html`<div className="banner">${err}</div>`}
+    ${snap.live && html`<${Live} l=${snap.live} />`}
     <div className="hero"><${Account} snap=${snap} equity=${equity} /><${Window} snap=${snap} reasonText=${state.reasonText} /></div>
     <${Strip} snap=${snap} stats=${stats} />
     <${Charts} snap=${snap} rows=${rows} equity=${equity} />
     <${GapAtBet} equity=${equity} theta=${snap.cfg.theta} />
     <div className="two"><${OpenBets} list=${snap.positions} /><${Activity} list=${state.activity} /></div>
     <div className="two"><${Settled} list=${state.trades} start=${snap.cfg.startBalanceUsd} pnl=${snap.results.pnlUsd} /><${LagCheck} l=${snap.lagCheck} /></div>
-    <footer>Updated ${hhmmss(snap.atMs)} ${TZ}, your local time. Paper money only, no real orders.</footer>`;
+    <footer>Updated ${hhmmss(snap.atMs)} ${TZ}, your local time. ${snap.live ? (snap.live.mode === "on" ? "REAL MONEY: this tab sends real orders." : "Dry run: orders are signed, never sent.") : "Paper money only, no real orders."}</footer>`;
 }
 
 const root = createRoot(document.getElementById("app"));

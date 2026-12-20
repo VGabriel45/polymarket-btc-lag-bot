@@ -2,12 +2,13 @@
   "name": "polymarket-btc5m-jev-trading",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=22"
   },
   "scripts": {
-    "start": "sh scripts/lag/railway-start.sh",
+    "start": "node --import tsx scripts/lag/run.ts --headless",
     "watch": "tsx src/cli/watch.ts",
     "watch:dry": "tsx src/cli/watch.ts --dry-run",
     "headless:dry": "tsx src/cli/watch.ts --dry-run --headless",

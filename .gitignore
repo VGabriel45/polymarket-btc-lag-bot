@@ -1,16 +1,18 @@
 node_modules/
-.env
 dist/
 *.log
 .DS_Store
-data/pnl.jsonl
-data/trades.jsonl
-data/decisions.jsonl
 
-# research outputs (local only)
-data/history/
-data/research/
-data/dryrun/
-data/replay/
-data/sim/
-data/lag-paper/
+# secrets: never commit real keys
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# local data, bot output and research results (can be many GB)
+data/
+seed/
+
+# local tooling
+.claude/
