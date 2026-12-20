@@ -1,4 +1,4 @@
-# polymarket-btc5m-jev-trading
+# polymarket-btc-lag-bot
 
 Trading bots for Polymarket's **BTC Up or Down** 5-minute (and 15-minute) markets, written in TypeScript. Paper
 trading by default.
@@ -10,8 +10,8 @@ Two bots live here:
 - **Fair-value bot** (`src/session.ts`, `npm run watch`): the original. It prices each window from Chainlink and
   trades when the book disagrees.
 
-The "jev" in the name is historical: the fair-value bot started out asking Jev, TypeSafe's judgment model, for a
-second opinion. Jev is now optional and off by default, and nothing here needs a TypeSafe key.
+The fair-value bot can also ask Jev, TypeSafe's judgment model, for a second opinion. Jev is optional and off by
+default, and nothing here needs a TypeSafe key.
 
 ```bash
 cp .env.example .env && npm install
