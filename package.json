@@ -24,20 +24,20 @@
     "lag:report": "tsx scripts/lag/report.ts"
   },
   "dependencies": {
-    "@ethersproject/wallet": "^5.8.0",
     "@polymarket/client": "^0.10.0",
-    "@polymarket/clob-client": "^5.8.1",
     "@polymarket/clob-client-v2": "^1.1.0",
     "@typesafe-ai/sdk": "^0.6.0",
-    "ethers": "5.8.0",
     "ink": "^5.2.1",
     "react": "^18.3.1",
-    "zod": "^3.24.2"
+    "viem": "^2.58.14"
   },
   "devDependencies": {
     "@types/node": "^22.13.10",
     "@types/react": "^18.3.18",
     "tsx": "^4.19.3",
     "typescript": "^5.8.2"
+  },
+  "overrides": {
+    "ws": "^8.23.4"
   }
 }

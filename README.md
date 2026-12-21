@@ -44,7 +44,7 @@ It runs paper strategies side by side, serves a web dashboard, and can mirror on
 
 ```bash
 npm run lag:paper                          # paper trading, TUI dashboard
-LAG_WEB_PORT=8080 npm run lag:paper        # plus a web view on :8080 (set LAG_WEB_PASSWORD on a server)
+LAG_WEB_PORT=8080 npm run lag:paper        # plus a web view on :8080 (this machine only unless LAG_WEB_PASSWORD is set)
 npm run lag:report                         # summary of recorded bets
 ```
 

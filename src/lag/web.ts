@@ -1,7 +1,8 @@
 /**
  * Read-only web view of the paper bot: GET / serves the page, GET /api/state the latest snapshot plus ledger stats.
  * Several strategies can share one page: GET /api/envs lists them and `?env=<key>` picks one on every other route
- * (the first strategy when omitted). Optional HTTP basic auth via a password (any username). No write routes.
+ * (the first strategy when omitted). HTTP basic auth via a password (any username);
+ * without one it listens on this machine only. No write routes.
  */
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
@@ -70,9 +71,12 @@ export function startWeb(port: number, sources: readonly WebSource[], password: 
       res.writeHead(401, { "WWW-Authenticate": 'Basic realm="lag bot"' }).end("auth required");
       return;
     }
-    const url = new URL(req.url ?? "/", "http://x");
-    const path = url.pathname;
     if (req.method !== "GET") { res.writeHead(405).end(); return; }
+    // A malformed target such as "//" makes `new URL` throw, which would take the whole bot down.
+    const target = req.url ?? "/";
+    if (!URL.canParse(target, "http://x")) { res.writeHead(400).end("bad request"); return; }
+    const url = new URL(target, "http://x");
+    const path = url.pathname;
     if (path === "/api/envs") {
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(envList(sources)));
       return;
@@ -105,6 +109,7 @@ export function startWeb(port: number, sources: readonly WebSource[], password: 
     }
     res.writeHead(404).end("not found");
   });
-  server.listen(port, "0.0.0.0", () => log(`web view on :${port}${password ? " (password required)" : ""}`));
+  const host = password ? "0.0.0.0" : "127.0.0.1";
+  server.listen(port, host, () => log(`web view on ${host}:${port} (${password ? "password required" : "this machine only; set LAG_WEB_PASSWORD to open it to the network"})`));
   return server;
 }
